@@ -963,8 +963,9 @@ host shutdown or external detached-process scenario.
 - Catalog discovery uses `session/new`; official DSH can retain those empty
   sessions. The plugin does not delete native records; replay reads only the requested
   session transcript under its resolved `DSH_HOME`.
-- DSH profile settings stay authoritative. The generic ACP shim does not inject
-  Paseo's extra system prompt. Custom profiles must still provide ACP over stdio.
+- DSH profile settings stay authoritative. Paseo's system prompt is appended as the
+  `personaSuffix` of the composed `system-prompt` row through a per-process startup
+  patch, or the session fails to open. Custom profiles must still provide ACP over stdio.
 - The CLI version guard is minimum-only (`0.1.5-rc.1`). Newer releases load
   without being tested; it does not pin the CLI's transitive packages or
   certify future dependency closures.

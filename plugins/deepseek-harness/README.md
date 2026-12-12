@@ -208,8 +208,11 @@ for the distinction between automated checks and daemon/UI testing.
 
 **Known side effects and boundaries:** catalog discovery uses ACP `session/new`
 and can leave empty sessions in DSH's native session list. DSH profile settings
-remain authoritative; the generic ACP shim does not inject Paseo's extra
-`systemPrompt`. Real MCP services, Windows and native iOS/Android clients
+remain authoritative. Paseo's `systemPrompt` (agent profile prompt and plugin
+instructions) is appended as the `personaSuffix` of the composed `system-prompt`
+row through a private, per-process startup patch; a session whose configuration
+cannot carry it fails instead of starting without it, and each `{{` is broken with
+a zero-width space so DSH never reads it as a template variable. Real MCP services, Windows and native iOS/Android clients
 have not been exercised. See [verification](https://github.com/geoqiao/paseo-stuff/blob/main/plugins/deepseek-harness/docs/verification.md).
 
 ### Image input and ACP profiles

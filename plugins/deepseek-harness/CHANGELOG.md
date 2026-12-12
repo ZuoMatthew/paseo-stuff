@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Apply Paseo's system prompt (agent profile prompts and plugin instructions such
+  as `appendSystemPrompt`) to DSH sessions. It was silently dropped. The text is
+  appended after DSH's own guidance as the `personaSuffix` of the composed
+  `system-prompt` row, through a private per-process startup patch removed with
+  the process, and the row's other settings are kept. A session whose DSH
+  configuration cannot carry it (no usable `system-prompt` row, or an unreadable
+  `--dump-config`) fails to open instead of running without it. Each `{{` is
+  broken with a zero-width space because DSH reads `{{name}}` as a strict
+  template variable and has no escape.
+
 ## 0.1.0-beta.23 — 2026-11-30
 
 - Fix the reasoning picker on Paseo 0.18.1 by discovering the effort choices

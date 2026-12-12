@@ -36,6 +36,7 @@ const environmentKeys = [
   "DSH_FAKE_HANG_VERSION",
   "DSH_FAKE_SPAWN_LOG",
   "DSH_FAKE_SIGTERM_DELAY_MS",
+  "DSH_FAKE_SYSTEM_PROMPT_ROW",
 ];
 
 let testRoot = "";
@@ -78,6 +79,85 @@ describe.sequential("DeepSeek Harness provider", () => {
     expect(pkg.files).toEqual(expect.arrayContaining(["server/session-replay.ts", "server/dsh-home.ts", "server/image-startup.ts"]));
   });
 
+  describe("Paseo system prompt", () => {
+    type PatchRecord = FakeLogRecord & { path: string; id: string; config: Record<string, unknown> };
+    const promptPatches = async (log: string) =>
+      ((await readFakeSpawnLog(log)) as PatchRecord[]).filter((entry) => entry.event === "startup-patch" && entry.id === "system-prompt");
+
+    async function openWith(name: string, systemPrompt: string | undefined, env: Record<string, string | undefined> = {}) {
+      const spawnLog = join(testRoot, "system-prompt-" + name + ".jsonl");
+      await writeFile(spawnLog, "");
+      let failed: ProviderEvent | undefined;
+      await withEnvironment({ DSH_FAKE_SPAWN_LOG: spawnLog, ...env }, async () => {
+        const connection = await connect();
+        const collector = collect(connection);
+        try {
+          const input = openInput("system-prompt-" + name, cwdA, "system-prompt-" + name, "skip");
+          if (systemPrompt === undefined) delete input.config.systemPrompt;
+          else input.config.systemPrompt = systemPrompt;
+          await connection.send(input);
+          const outcome = await collector.waitFor((event) =>
+            (event.type === "session.ready" && event.sessionId === input.sessionId)
+            || (event.type === "request.failed" && event.requestId === input.requestId));
+          if (outcome.type === "request.failed") failed = outcome;
+        } finally {
+          collector.unsubscribe();
+          await connection.close();
+        }
+      });
+      return { spawnLog, failed, records: await readFakeSpawnLog(spawnLog) };
+    }
+
+    it("reaches DSH as the persona suffix, keeps the composed row and removes the patch", async () => {
+      const { spawnLog, failed } = await openWith("applied", "# NorthConn Agent Role: Test\n\nMarker.");
+      expect(failed).toBeUndefined();
+      const patches = await promptPatches(spawnLog);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].config).toEqual({
+        personaPrefix: "You are a coding agent powered by the {{model}} model.",
+        personaSuffix: "# NorthConn Agent Role: Test\n\nMarker.",
+      });
+      await expect(stat(patches[0].path)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("applies on the oldest supported DSH and next to the image repair", async () => {
+      for (const version of ["0.1.5-rc.1", "0.2.1-rc.5"]) {
+        const { spawnLog, failed } = await openWith("version-" + version, "Instructions.", {
+          DSH_FAKE_VERSION: version, DSH_FAKE_IMAGE_STARTUP: version === "0.2.1-rc.5" ? "1" : undefined,
+        });
+        expect(failed).toBeUndefined();
+        expect((await promptPatches(spawnLog))[0]?.config.personaSuffix).toBe("Instructions.");
+      }
+    });
+
+    it("keeps double braces literal and appends to an operator suffix", async () => {
+      const { spawnLog } = await openWith("braces", "Use ${{ secrets.X }}.", { DSH_FAKE_SYSTEM_PROMPT_ROW: "suffix" });
+      expect((await promptPatches(spawnLog))[0].config.personaSuffix).toBe("Operator suffix.\n\nUse ${\u200B{ secrets.X }}.");
+    });
+
+    it("adds nothing and reads no config without a system prompt on DSH before 0.2.1-rc.5", async () => {
+      for (const prompt of [undefined, "   "]) {
+        const { spawnLog, failed, records } = await openWith("none-" + (prompt === undefined ? "absent" : "blank"), prompt);
+        expect(failed).toBeUndefined();
+        expect(await promptPatches(spawnLog)).toEqual([]);
+        expect(records.some((record) => record.event === "start" && record.args.includes("--dump-config"))).toBe(false);
+      }
+    });
+
+    it.each(["missing", "foreign", "disabled", "broken"])(
+      "never starts the session without the instructions when the row is %s",
+      async (mode) => {
+        const { failed, records } = await openWith("refused-" + mode, "Instructions.",
+          mode === "broken" ? { DSH_FAKE_CONFIG_DUMP: "broken" } : { DSH_FAKE_SYSTEM_PROMPT_ROW: mode });
+        expect(failed).toBeDefined();
+        expect(JSON.stringify(failed)).toContain("cannot apply Paseo system instructions");
+        expect(records.filter((record) => record.event === "start"
+          && !record.args.includes("--version") && !record.args.includes("--dump-config")
+          && record.args.includes("--patch"))).toEqual([]);
+      },
+    );
+  });
+
   it("opens the real ACP image gate for stale defaults and cleans every startup overlay", async () => {
     const spawnLog = join(testRoot, "image-startup.jsonl");
     await withEnvironment({
@@ -100,10 +180,13 @@ describe.sequential("DeepSeek Harness provider", () => {
         collector.unsubscribe();
         await connection.close();
       }
-      const patches = (await readFakeSpawnLog(spawnLog)).filter((entry) => entry.event === "startup-patch") as (FakeLogRecord & { path: string; config: unknown })[];
-      expect(patches.length).toBeGreaterThanOrEqual(2);
-      for (const patch of patches) {
+      const patches = (await readFakeSpawnLog(spawnLog)).filter((entry) => entry.event === "startup-patch") as (FakeLogRecord & { path: string; id: string; config: unknown })[];
+      const imagePatches = patches.filter((patch) => patch.id === "acp");
+      expect(imagePatches.length).toBeGreaterThanOrEqual(2);
+      for (const patch of imagePatches) {
         expect(patch.config).toEqual({ provider: "deepseek-official", model: "deepseek-flash", sessionListPageSize: 7 });
+      }
+      for (const patch of patches) {
         await expect(stat(patch.path)).rejects.toMatchObject({ code: "ENOENT" });
       }
     });
@@ -984,7 +1067,8 @@ describe.sequential("DeepSeek Harness provider", () => {
             (records) =>
               records.filter(
                 (record) =>
-                  record.event === "start" && !record.args.includes("--version"),
+                  record.event === "start" && !record.args.includes("--version")
+                    && !record.args.includes("--dump-config"),
               ).length >= 2,
           );
 
@@ -1000,7 +1084,8 @@ describe.sequential("DeepSeek Harness provider", () => {
         );
         expect(
           records.filter(
-            (record) => record.event === "start" && !record.args.includes("--version"),
+            (record) => record.event === "start" && !record.args.includes("--version")
+              && !record.args.includes("--dump-config"),
           ),
         ).toHaveLength(2);
       } finally {
@@ -1046,7 +1131,8 @@ describe.sequential("DeepSeek Harness provider", () => {
         );
         expect(
           records.filter(
-            (record) => record.event === "start" && !record.args.includes("--version"),
+            (record) => record.event === "start" && !record.args.includes("--version")
+              && !record.args.includes("--dump-config"),
           ),
         ).toHaveLength(2);
       } finally {

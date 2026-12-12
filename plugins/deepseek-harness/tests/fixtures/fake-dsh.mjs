@@ -55,7 +55,17 @@ if (args.includes("--dump-config")) {
   if (process.env.DSH_FAKE_CONFIG_DUMP === "hang") await new Promise(() => setInterval(() => {}, 1_000));
   if (process.env.DSH_FAKE_CONFIG_DUMP === "broken") { process.stdout.write("- ["); process.exit(0); }
   if (process.env.DSH_FAKE_CONFIG_DUMP === "oversized") { process.stdout.write("x".repeat(256 * 1024 + 2)); process.exit(0); }
+  const systemPromptRow = process.env.DSH_FAKE_SYSTEM_PROMPT_ROW ?? "default";
   process.stdout.write(JSON.stringify([
+    ...systemPromptRow === "missing" ? [] : [{
+      id: "system-prompt",
+      name: systemPromptRow === "foreign" ? "@example/other-prompt" : "@deepseek-ai/dsh-system-prompt",
+      ...systemPromptRow === "disabled" ? { disabled: true } : {},
+      config: {
+        personaPrefix: "You are a coding agent powered by the {{model}} model.",
+        ...systemPromptRow === "suffix" ? { personaSuffix: "Operator suffix." } : {},
+      },
+    }],
     { id: "agent-default-model", name: "@deepseek-ai/dsh-agent-default-model",
       config: { provider: "deepseek-official", model: "deepseek-flash" } },
     { id: "acp", name: "@deepseek-ai/dsh-acp",
@@ -63,11 +73,17 @@ if (args.includes("--dump-config")) {
   ]));
   process.exit(0);
 }
-const patchIndex = args.indexOf("--patch");
-const patchedConfig = patchIndex === -1 ? undefined : parse(readFileSync(args[patchIndex + 1], "utf8"))[0].config;
+// Every `--patch <path>` overlay, keyed by the row it patches.
+const patchRows = new Map();
+for (let index = args.indexOf("--patch"); index !== -1; index = args.indexOf("--patch", index + 2)) {
+  for (const row of parse(readFileSync(args[index + 1], "utf8"))) {
+    patchRows.set(row.id, row.config);
+    log("startup-patch", { path: args[index + 1], id: row.id, config: row.config });
+  }
+}
+const patchedConfig = patchRows.get("acp");
 const imageStartup = process.env.DSH_FAKE_IMAGE_STARTUP === "1";
 const imageEnabled = !imageStartup || patchedConfig?.model === "deepseek-flash" && patchedConfig?.provider === "deepseek-official";
-if (patchedConfig) log("startup-patch", { path: args[patchIndex + 1], config: patchedConfig });
 const capabilityMode = process.env.DSH_FAKE_CAPABILITIES ?? "resume";
 const modelFlash = imageStartup ? '["deepseek-official","deepseek-flash"]' : '["deepseek-official","deepseek-v4-flash"]';
 const modelPro = '["deepseek-official","deepseek-v4-pro"]';

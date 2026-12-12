@@ -14,7 +14,12 @@ import type {
   ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
 import { buildSessionReplay, type ReplayFailureReason, type ReplayTarget } from "./session-replay";
-import { createImageStartupPatch, imageStartupRepair } from "./image-startup";
+import { createStartupPatch, imageStartupRepair, type StartupPatch } from "./image-startup";
+import {
+  systemPromptBase,
+  systemPromptPatch,
+  type SystemPromptBase,
+} from "./system-prompt";
 import { resolveDshHome } from "./dsh-home";
 
 // Minimum only, like the Paseo requirements range: newer DSH releases are
@@ -32,8 +37,14 @@ const PROBE_CACHE_MS = 30_000;
 const probeCache = new Map<string, {
   expires: number;
   version?: string;
-  config?: { repair: string | undefined };
+  config?: InspectedConfig;
 }>();
+
+/** What one `--dump-config` run tells the launch: the image repair and the system-prompt row. */
+interface InspectedConfig {
+  repair: string | undefined;
+  systemPrompt: SystemPromptBase;
+}
 const REASONING_EFFORT_ID = "reasoning_effort";
 const PROVIDER_DEFAULT_ID = "__dsh_provider_default__";
 const ANSI_ESCAPE_RE = new RegExp(
@@ -54,6 +65,8 @@ export interface DshConnectorContext {
   resources: Set<ConnectorResource>;
   isClosed?: () => boolean;
   onReplayFailure?: (reason: ReplayFailureReason) => void;
+  /** Paseo's system prompt for the session being opened, applied as DSH's persona suffix. */
+  systemPrompt?: string;
 }
 
 export interface AcpStreamOwner {
@@ -237,26 +250,49 @@ export async function createDshAcpStream(
   const version = await probeDshVersion(context.launch, cwd, env, context, probes);
   assertConnectorOpen(context, "after version probe");
   const startupArgs = [...args];
-  let startupPatch: Awaited<ReturnType<typeof createImageStartupPatch>> | undefined;
-  const repair = compareSemver(parseSemver(version)!, parseSemver("0.2.1-rc.5")!) >= 0
-    ? await inspectImageStartup(context, cwd, env, probes) : undefined;
-  if (repair) {
-    assertConnectorOpen(context, "after config inspection");
-    const patch = await createImageStartupPatch(repair);
-    await registerConnectorResource(context, patch, "image startup patch");
-    startupPatch = patch;
-    startupArgs.push("--patch", patch.path);
+  const startupPatches: StartupPatch[] = [];
+  const closeStartupPatches = async () => {
+    for (const patch of startupPatches.splice(0)) {
+      try { await patch.close(); } finally { context.resources.delete(patch); }
+    }
+  };
+  const instructions = context.systemPrompt?.trim() ? context.systemPrompt : undefined;
+  const imageRepairs = compareSemver(parseSemver(version)!, parseSemver("0.2.1-rc.5")!) >= 0;
+  const inspected = imageRepairs || instructions ? await inspectConfig(context, cwd, env, probes) : undefined;
+  try {
+    if (imageRepairs && inspected?.repair) {
+      assertConnectorOpen(context, "after config inspection");
+      const patch = await createStartupPatch(inspected.repair, "image");
+      startupPatches.push(patch);
+      await registerConnectorResource(context, patch, "image startup patch");
+      startupArgs.push("--patch", patch.path);
+    }
+    if (instructions) {
+      // Never start a session without the instructions Paseo handed over.
+      const base = inspected?.systemPrompt ?? { error: "its configuration could not be read (dsh --dump-config failed)" };
+      if ("error" in base) {
+        throw new Error(
+          "DeepSeek Harness cannot apply Paseo system instructions because " + base.error +
+            "; the session was not started without them.",
+        );
+      }
+      assertConnectorOpen(context, "after config inspection");
+      const patch = await createStartupPatch(systemPromptPatch(base.config, instructions), "system-prompt");
+      startupPatches.push(patch);
+      await registerConnectorResource(context, patch, "system prompt patch");
+      startupArgs.push("--patch", patch.path);
+    }
+    assertConnectorOpen(context, "before ACP startup");
+  } catch (error) {
+    await closeStartupPatches().catch(() => undefined);
+    throw error;
   }
-  assertConnectorOpen(context, "before ACP startup");
 
   let child: ChildProcess;
   try {
     child = spawnProcess(command, startupArgs, { cwd, env, stdio: "pipe" });
   } catch (error) {
-    if (startupPatch) {
-      await startupPatch.close();
-      context.resources.delete(startupPatch);
-    }
+    await closeStartupPatches();
     throw error;
   }
   const stderr = new BoundedCapture(STDERR_CAPTURE_LIMIT);
@@ -265,12 +301,7 @@ export async function createDshAcpStream(
     onFailure: (listener) => childOwner.onFailure(listener),
     async close(reason) {
       try { await childOwner.close(reason); }
-      finally {
-        if (startupPatch) {
-          await startupPatch.close();
-          context.resources.delete(startupPatch);
-        }
-      }
+      finally { await closeStartupPatches(); }
     },
   };
   if (!child.stdin || !child.stdout || !child.stderr) {
@@ -1166,14 +1197,14 @@ async function probeDshVersion(
 }
 
 /** Inspect only a bounded public config dump; never expose its possibly secret values. */
-async function inspectImageStartup(
+async function inspectConfig(
   context: DshConnectorContext,
   cwd: string,
   env: Record<string, string>,
   probes?: ReturnType<typeof probeCache.get>,
-): Promise<string | undefined> {
+): Promise<InspectedConfig | undefined> {
   assertConnectorOpen(context, "before config inspection");
-  if (probes?.config) return probes.config.repair;
+  if (probes?.config) return probes.config;
   const { command, args } = context.launch;
   const child = spawnProcess(command, [...args, "--dump-config"], {
     cwd, env, stdio: ["ignore", "pipe", "pipe"],
@@ -1187,9 +1218,12 @@ async function inspectImageStartup(
     const result = await waitForProbe(child);
     assertConnectorOpen(context, "during config inspection");
     if (result.error || result.timedOut || result.code !== 0 || result.signal !== null) return;
-    const repair = imageStartupRepair(capture.value);
-    if (probes) probes.config = { repair };
-    return repair;
+    const config: InspectedConfig = {
+      repair: imageStartupRepair(capture.value),
+      systemPrompt: systemPromptBase(capture.value),
+    };
+    if (probes) probes.config = config;
+    return config;
   } finally {
     await owner.close().catch(() => undefined);
     context.resources.delete(owner);
