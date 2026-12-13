@@ -106,6 +106,7 @@ const imageEnabled = !imageStartup || patchedConfig?.model === "deepseek-flash" 
 const capabilityMode = process.env.DSH_FAKE_CAPABILITIES ?? "resume";
 const modelFlash = imageStartup ? '["deepseek-official","deepseek-flash"]' : '["deepseek-official","deepseek-v4-flash"]';
 const modelPro = '["deepseek-official","deepseek-v4-pro"]';
+const modelAsync = '["workbuddy","async-model"]';
 const sessions = new Map();
 const pendingPrompts = new Map();
 const pendingPermissions = new Map();
@@ -168,6 +169,7 @@ function configOptions(session) {
       options: [
         { value: modelFlash, name: "DeepSeek V4 Flash" },
         { value: modelPro, name: "DeepSeek V4 Pro" },
+        ...(session.asyncModel ? [{ value: modelAsync, name: "Async model" }] : []),
       ],
     },
     {
@@ -430,6 +432,13 @@ input.on("line", (line) => {
       sessionId,
       configOptions: configOptions(session),
     });
+    if (process.env.DSH_FAKE_ASYNC_MODEL === "1") {
+      update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+      setTimeout(() => {
+        session.asyncModel = true;
+        update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+      }, 400);
+    }
     return;
   }
   if (message.method === "session/load" || message.method === "session/resume") {

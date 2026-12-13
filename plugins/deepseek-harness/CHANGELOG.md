@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Include asynchronous model configuration updates received within the bounded
+  catalog discovery window; do not delay real session opens. Allow 30 seconds
+  for ACP initialization and preserve buffered frames and replay processing.
+
 ## 0.1.0-beta.25 — 2026-12-13
 
 - Resolve relative DSH_HOME before launch so the CLI and local history replay

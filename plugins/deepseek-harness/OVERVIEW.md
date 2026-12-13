@@ -6,6 +6,8 @@ If you are upgrading from 0.1.0-beta.12 or earlier, note that the plugin no long
 
 You can create an agent with a custom model at its provider default reasoning effort or a supported explicit effort. Beta.23 fixes the Paseo 0.18.1 picker to show each model's own choices, including **Provider default** when DSH represents it with an empty string.
 
+Model discovery waits up to one second for asynchronous provider updates. Models that register later may still be absent from the initial list. Real agent sessions do not use this discovery wait. ACP initialization has a 30-second timeout.
+
 The Usage panel shows your DeepSeek API balance. To get it, the plugin reads the API key the same way `dsh` does, from the environment, `~/.dsh/.credentials.yaml` or `~/.dsh/.env`, and sends it only to DeepSeek's balance endpoint.
 
 Each agent session runs `dsh --profile acp` as a child process under your operating system user, with the daemon's environment plus the session's environment variables. Any credentials in that environment reach `dsh`, and the plugin adds no sandbox or permission policy of its own. `dsh` itself makes the calls to DeepSeek's service.

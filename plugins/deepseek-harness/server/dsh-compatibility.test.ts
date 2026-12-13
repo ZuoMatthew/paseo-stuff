@@ -77,6 +77,7 @@ async function handshake(
   capabilities: Record<string, unknown>,
   replayEnv?: Readonly<Record<string, string>>,
   onReplayFailure?: Parameters<typeof createAcpCompatibilityStream>[4],
+  options?: Parameters<typeof createAcpCompatibilityStream>[5],
 ): Promise<{
   managed: ReturnType<typeof createAcpCompatibilityStream>;
   writer: WritableStreamDefaultWriter<AcpStreamMessage>;
@@ -88,6 +89,7 @@ async function handshake(
     undefined,
     replayEnv,
     onReplayFailure,
+    options,
   );
   const writer = managed.writable.getWriter();
   const reader = managed.readable.getReader();
@@ -594,6 +596,252 @@ async function handshakeStart(transport: MemoryTransport): Promise<{
   );
   return { managed, reader };
 }
+
+describe("session-open config merge", () => {
+  /** A model config option carrying one group per provider route. */
+  function modelConfig(groups: Record<string, readonly string[]>) {
+    const routes = Object.entries(groups);
+    return {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: routes[0][1][0],
+      options: routes.map(([group, ids]) => ({
+        group,
+        name: group,
+        options: ids.map((id) => ({ value: id, name: id })),
+      })),
+    };
+  }
+
+  const base = modelConfig({ "deepseek-account": ["deepseek-flash", "deepseek-v4-pro"] });
+  const withAsync = modelConfig({
+    "deepseek-account": ["deepseek-flash", "deepseek-v4-pro"],
+    workbuddy: ["hy4std", "glm-5.4"],
+  });
+
+  async function openSession(
+    transport: MemoryTransport,
+    options?: Parameters<typeof createAcpCompatibilityStream>[5],
+  ) {
+    const opened = await handshake(transport, {}, undefined, undefined, options);
+    await opened.writer.write(
+      frame({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/workspace", mcpServers: [] } }),
+    );
+    return opened;
+  }
+
+  function openResponse(sessionId: string, configOptions: unknown[]) {
+    return frame({ jsonrpc: "2.0", id: 2, result: { sessionId, configOptions } });
+  }
+
+  function configUpdate(sessionId: string, configOptions: unknown[]) {
+    return frame({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "config_option_update", configOptions } },
+    });
+  }
+
+  it("folds a follow-up config update into the session/new response", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport, {
+
+      configMergeLimitMs: 200,
+    });
+    try {
+      const sessionId = "merge-session";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+      transport.input.enqueue(configUpdate(sessionId, [withAsync]));
+
+      expect(await readMessage(reader)).toMatchObject({
+        id: 2,
+        result: { configOptions: [withAsync] },
+      });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("keeps a frame that arrives after the merge window closes", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport, {
+
+      configMergeLimitMs: 25,
+    });
+    try {
+      const sessionId = "timeout-session";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+
+      // No update follows, so the window closes and the response is unchanged.
+      expect(await readMessage(reader)).toMatchObject({
+        result: { configOptions: [base] },
+      });
+
+      // A late frame must still be delivered: the abandoned wait may not own it.
+      transport.input.enqueue(frame({ jsonrpc: "2.0", id: 77, result: { ok: true } }));
+      expect(await readMessage(reader)).toMatchObject({ id: 77 });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("delivers frames buffered during the merge, in order, after the response", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport, {
+
+      configMergeLimitMs: 200,
+    });
+    try {
+      const sessionId = "buffer-session";
+      const chunk = frame({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } },
+        },
+      });
+      transport.input.enqueue(openResponse(sessionId, [base]));
+      transport.input.enqueue(chunk);
+      transport.input.enqueue(configUpdate(sessionId, [withAsync]));
+
+      expect(await readMessage(reader)).toMatchObject({ result: { configOptions: [withAsync] } });
+      expect(await readMessage(reader)).toMatchObject({
+        params: { update: { sessionUpdate: "agent_message_chunk" } },
+      });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("adopts a later, more complete update from the same burst", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport, {
+
+      configMergeLimitMs: 200,
+    });
+    try {
+      const sessionId = "late-session";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+      // First update still lacks the async provider; the second one has it.
+      transport.input.enqueue(configUpdate(sessionId, [base]));
+      transport.input.enqueue(configUpdate(sessionId, [withAsync]));
+
+      expect(await readMessage(reader)).toMatchObject({
+        result: { configOptions: [withAsync] },
+      });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("waits for a slow async provider within the discovery limit", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport, {
+
+      configMergeLimitMs: 400,
+    });
+    try {
+      const sessionId = "slow-session";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+
+      const pending = readMessage(reader);
+      // A cold credential read can take longer than an immediate update.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      transport.input.enqueue(configUpdate(sessionId, [withAsync]));
+
+      expect(await pending).toMatchObject({ result: { configOptions: [withAsync] } });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("waits for delayed model updates after unrelated and incomplete updates", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport, {
+
+      configMergeLimitMs: 220,
+    });
+    try {
+      const sessionId = "delayed-catalog";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+      transport.input.enqueue(frame({
+        jsonrpc: "2.0", method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [] } },
+      }));
+      transport.input.enqueue(configUpdate(sessionId, [base]));
+      const pending = readMessage(reader);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      transport.input.enqueue(configUpdate(sessionId, [withAsync]));
+      expect(await pending).toMatchObject({ result: { configOptions: [withAsync] } });
+      expect(await readMessage(reader)).toMatchObject({
+        params: { update: { sessionUpdate: "available_commands_update" } },
+      });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("replays history for a load response that arrives during the merge window", async () => {
+    const home = await mkdtemp(join(tmpdir(), "dsh-bridge-merge-replay-"));
+    const transport = memoryTransport();
+    const { managed, writer, reader } = await handshake(
+      transport,
+      { sessionCapabilities: { resume: {} } },
+      { DSH_HOME: home },
+      undefined,
+      { configMergeLimitMs: 400 },
+    );
+    try {
+      await writeReplayFixture(home);
+      await writer.write(
+        frame({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/workspace", mcpServers: [] } }),
+      );
+      await writer.write(
+        frame({
+          jsonrpc: "2.0",
+          id: "load-1",
+          method: "session/load",
+          params: { sessionId: "synthetic-session", cwd: "/synthetic/workspace", mcpServers: [] },
+        }),
+      );
+
+      const sessionId = "merge-replay-session";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+      // The load response lands while the session/new response is held back.
+      transport.input.enqueue(
+        frame({ jsonrpc: "2.0", id: "load-1", result: { configOptions: [] } }),
+      );
+
+      expect(await readMessage(reader)).toMatchObject({ id: 2 });
+      // Buffered frames must reach the consumer through the same path, so the
+      // pending load still replays its history before its response.
+      expect(await readMessage(reader)).toMatchObject({
+        params: { update: { sessionUpdate: "user_message_chunk" } },
+      });
+    } finally {
+      await managed.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the response untouched and ordered when the merge is disabled", async () => {
+    const transport = memoryTransport();
+    const { managed, reader } = await openSession(transport);
+    try {
+      const sessionId = "plain-session";
+      transport.input.enqueue(openResponse(sessionId, [base]));
+      transport.input.enqueue(configUpdate(sessionId, [withAsync]));
+
+      expect(await readMessage(reader)).toMatchObject({ result: { configOptions: [base] } });
+      expect(await readMessage(reader)).toMatchObject({ method: "session/update" });
+    } finally {
+      await managed.close();
+    }
+  });
+});
 
 describe("DeepSeek Harness launch guards", () => {
   it.each([

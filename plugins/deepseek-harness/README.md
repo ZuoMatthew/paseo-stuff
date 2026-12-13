@@ -212,7 +212,12 @@ when DSH supplies native `session/load`. See [verification](docs/verification.md
 for the distinction between automated checks and daemon/UI testing.
 
 **Known side effects and boundaries:** catalog discovery uses ACP `session/new`
-and can leave empty sessions in DSH's native session list. On new and resumed
+and can leave empty sessions in DSH's native session list. Discovery holds the
+initial response for up to one second and incorporates configuration updates
+received during that window. Providers registering later may still be absent
+from the catalog; normal agent sessions do not use this discovery wait. ACP
+initialization has a 30-second timeout, separate from command and config probes.
+On new and resumed
 sessions with a Paseo `systemPrompt`, the plugin reads the current DSH config
 and appends the prompt to the global `personaSuffix` in a private, per-process
 startup patch. Each `{{` is broken with a zero-width space to avoid DSH template

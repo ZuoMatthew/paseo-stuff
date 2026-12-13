@@ -6,6 +6,8 @@ daemon 所在的机器上必须已经安装、登录并配置好 DeepSeek Harnes
 
 用自定义模型创建 agent 时，可以选择供应商默认的推理强度，也可以选择模型支持的具体档位。beta.23 修复了 Paseo 0.18.1 的档位选择器，使其显示各模型自己的档位，包括 DSH 用空字符串表示的**供应商默认**档位。
 
+模型发现最多等待一秒以接收异步 provider 更新。更晚注册的模型仍可能不在初始列表中。实际 agent 会话不使用这段发现等待。ACP 初始化超时为 30 秒。
+
 Usage 面板显示你的 DeepSeek API 余额。为了查询余额，插件按 `dsh` 相同的方式读取 API key：先读环境变量，再读 `~/.dsh/.credentials.yaml` 或 `~/.dsh/.env`，并且只把 key 发送到 DeepSeek 的余额接口。
 
 每个 agent 会话都以你的操作系统用户身份，作为子进程运行 `dsh --profile acp`，使用 daemon 的环境变量加上该会话的环境变量。这些环境变量里的凭据都会传给 `dsh`。插件本身不添加沙箱或权限策略。对 DeepSeek 服务的调用由 `dsh` 自己发出。

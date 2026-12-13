@@ -22,6 +22,17 @@ const MISSING_LAUNCH =
   "DeepSeek Harness requires Paseo 0.11 or newer, which supplies the resolved dsh launch";
 const CLOSE_TIMEOUT_MS = 5_000;
 const COMMAND_CAPABILITY = "prompt.command";
+/**
+ * Ceiling for ACP initialization.
+ *
+ * Paseo's own default is 10s. A cold DSH launch that composes the profile,
+ * probes versions and loads provider bundles was measured at 4.7-9.9s on
+ * Windows — close enough that the 10s default intermittently reports "did not
+ * initialize" and fails the provider snapshot. DSH still reports its own
+ * progress through the plugin log, so a longer ceiling turns an intermittent
+ * failure into a slow but successful start rather than hiding a real hang.
+ */
+const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 
 export interface DeepSeekHarnessProviderOptions {
   startupTimeoutMs?: number;
@@ -36,6 +47,7 @@ interface InputContext {
   env: Readonly<Record<string, string>>;
   /** Paseo's system prompt for a session.open; DSH receives it as its persona suffix. */
   systemPrompt?: string;
+  catalogProbe?: boolean;
 }
 
 interface ConnectionScope extends InputContext {
@@ -62,7 +74,7 @@ export function createDeepSeekHarnessProvider(
   // ignore perModelThinkingOptions and keep their existing catalog behavior.
   const acpOptions = {
     perModelThinkingOptions: true,
-    startupTimeoutMs: options.startupTimeoutMs,
+    startupTimeoutMs: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
   };
   const delegate = runAcpProvider({
     id: PROVIDER_ID,
@@ -85,6 +97,7 @@ export function createDeepSeekHarnessProvider(
         isClosed: () => scope.closed,
         onReplayFailure: scope.onReplayFailure,
         systemPrompt: scope.systemPrompt,
+        catalogProbe: scope.catalogProbe,
       };
       return createDshAcpStream(context);
     },
@@ -291,6 +304,8 @@ export function createDeepSeekHarnessProvider(
         env: {},
         resources,
         closed: false,
+        // Newer SDKs may reuse the initial capability probe for discovery.
+        catalogProbe: true,
       };
       scopes.add(scope);
       const pending = connectScope(scope, request);
@@ -407,6 +422,7 @@ function contextForInput(input: ProviderInput): InputContext {
     return {
       cwd: input.cwd ?? process.cwd(),
       env: {},
+      catalogProbe: input.type === "catalog",
     };
   }
   return {

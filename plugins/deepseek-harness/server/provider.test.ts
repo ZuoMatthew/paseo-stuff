@@ -660,6 +660,37 @@ describe.sequential("DeepSeek Harness provider", () => {
     expect((await readFile(join(root, icon as string))).length).toBeGreaterThan(0);
   });
 
+  it("discovers delayed catalog models without delaying a real session", async () => {
+    const provider = createDeepSeekHarnessProvider();
+    const request = connectRequest();
+    request.launch!.env.DSH_FAKE_ASYNC_MODEL = "1";
+    const connection = await provider.connect(request);
+    const collector = collect(connection);
+    try {
+      for (const [requestId, cwd] of [["global-catalog", undefined], ["workspace-catalog", testRoot]] as const) {
+        await connection.send({ type: "catalog", requestId, cwd });
+        const catalog = await collector.waitFor(
+          (event) => event.type === "catalog" && event.requestId === requestId, 8_000,
+        );
+        if (catalog.type !== "catalog") throw new Error("catalog missing");
+        expect(catalog.catalog.models.map((model) => model.id)).toContain('["workbuddy","async-model"]');
+      }
+
+      const open = openInput("async-live", cwdA, "async-live", "skip");
+      await connection.send(open);
+      await waitForReady(collector, open.sessionId, 8_000);
+      const configs = collector.events.filter((event) => event.type === "session.config" && event.sessionId === open.sessionId);
+      expect(configs.some((event) => event.type === "session.config" &&
+        event.config.models?.some((model) => model.id === '["workbuddy","async-model"]'))).toBe(false);
+      await collector.waitFor((event) => event.type === "session.config" && event.sessionId === open.sessionId &&
+        event.config.models?.some((model) => model.id === '["workbuddy","async-model"]') === true, 8_000);
+    } finally {
+      collector.unsubscribe();
+      await connection.close();
+      await provider.dispose();
+    }
+  }, 20_000);
+
   it("discovers catalog values, runs turns, preserves tool tails, and resumes without replay", async () => {
     const connection = await connect();
     const collector = collect(connection);

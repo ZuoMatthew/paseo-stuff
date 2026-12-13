@@ -52,6 +52,35 @@ interface InspectedConfig {
 const REASONING_EFFORT_ID = "reasoning_effort";
 const PROVIDER_DEFAULT_ID = "__dsh_provider_default__";
 
+/**
+ * How long a `session/new` success response is held for the follow-up
+ * `session/update`/`config_option_update` that some DSH providers emit
+ * immediately afterwards, before it is handed to Paseo.
+ *
+ * Providers that register asynchronously (dsh-workbuddy-bridge reads the
+ * desktop sign-in, then fetches a roster) are absent from the `session/new`
+ * result but present in a `config_option_update` that arrives ~1-2ms later on
+ * a warm machine, and later still on a cold one. Paseo builds its provider
+ * catalog from the `session/new` result alone and does not reread that later
+ * notification, so without this merge those models never reach the picker even
+ * though DSH reports them.
+ *
+ * Wait for the entire bounded discovery window: neither unrelated frames nor
+ * early incomplete snapshots establish that asynchronous providers are ready.
+ *
+ * Not applied by `createAcpCompatibilityStream` unless a caller opts in — see
+ * {@link AcpCompatibilityOptions.configMergeLimitMs}.
+ */
+const DEFAULT_CONFIG_MERGE_LIMIT_MS = 1_000;
+
+export interface AcpCompatibilityOptions {
+  /**
+   * Bounded catalog discovery window in milliseconds. `0` (the default)
+   * disables merging, as required for real sessions.
+   */
+  configMergeLimitMs?: number;
+}
+
 export interface ConnectorResource {
   close(reason?: unknown): Promise<void>;
 }
@@ -67,6 +96,8 @@ export interface DshConnectorContext {
   onReplayFailure?: (reason: ReplayFailureReason) => void;
   /** Paseo's system prompt for the session being opened, applied as DSH's persona suffix. */
   systemPrompt?: string;
+  /** This stream is a catalog probe, or an initial probe that may be reused for one. */
+  catalogProbe?: boolean;
 }
 
 export interface AcpStreamOwner {
@@ -312,7 +343,9 @@ export async function createDshAcpStream(
     if (resource) {
       context.resources.delete(resource);
     }
-  }, env, context.onReplayFailure);
+  }, env, context.onReplayFailure, context.catalogProbe ? {
+    configMergeLimitMs: DEFAULT_CONFIG_MERGE_LIMIT_MS,
+  } : {});
   resource = {
     close: (reason) => managed.close(reason),
   };
@@ -345,7 +378,9 @@ export function createAcpCompatibilityStream(
   onClosed: () => void = () => undefined,
   replayEnv?: Readonly<Record<string, string | undefined>>,
   onReplayFailure?: (reason: ReplayFailureReason) => void,
+  options: AcpCompatibilityOptions = {},
 ): ManagedAcpStream {
+  const mergeLimitMs = options.configMergeLimitMs ?? 0;
   const reader = source.readable.getReader();
   const writer = source.writable.getWriter();
 
@@ -363,10 +398,192 @@ export function createAcpCompatibilityStream(
     sessionId?: string;
   }>();
   const providerDefaultIds = new Map<string, string>();
+  /**
+   * Frames the source has yielded and `pull` has not delivered yet.
+   *
+   * A single pump owns `reader.read()`; `pull` and the merge wait only consume
+   * from here. That keeps the read result with exactly one holder, so a bounded
+   * wait that gives up cannot strand a frame inside an abandoned promise.
+   */
+  const inbox: AcpStreamMessage[] = [];
+  /** Frames already taken from `inbox` while a merge held one response back. */
+  const mergeBuffer: AcpStreamMessage[] = [];
+  /** Whether this connection's catalog-forming session has been merged already. */
+  let mergedSessionOpen = false;
+  let inboxEnded = false;
+  let pump: Promise<void> | undefined;
+  /**
+   * Everyone waiting for the inbox to change.
+   *
+   * A set rather than a single slot: a pull and a bounded merge wait can both
+   * be outstanding, and one of them overwriting the other's resolver would
+   * leave a frame in `inbox` with nobody left to take it.
+   */
+  const inboxWaiters = new Set<() => void>();
 
   const unsubscribeFailure = owner.onFailure((error) => {
     fail(error);
   });
+
+  const notifyInbox = (): void => {
+    const waiters = [...inboxWaiters];
+    inboxWaiters.clear();
+    for (const resume of waiters) resume();
+  };
+
+  /** Read through a function so control-flow narrowing cannot go stale. */
+  const isClosed = (): boolean => state === "closed";
+
+  /**
+   * Keep draining the source into `inbox` until it ends or the stream closes.
+   *
+   * Reading ahead by exactly one frame is deliberate: it is the smallest
+   * amount that lets `pull` answer immediately when a frame is already
+   * buffered, and it never grows without bound because a pull is always
+   * outstanding while the consumer wants data.
+   */
+  const pumpOnce = async (): Promise<void> => {
+    try {
+      while (!isClosed() && inbox.length < 1) {
+        const outcome = await reader.read();
+        if (outcome.done) {
+          inboxEnded = true;
+          break;
+        }
+        inbox.push(outcome.value as AcpStreamMessage);
+        notifyInbox();
+      }
+    } catch (error) {
+      fail(error);
+    } finally {
+      pump = undefined;
+      notifyInbox();
+    }
+  };
+
+  const ensurePump = (): void => {
+    if (pump !== undefined || inboxEnded || isClosed()) return;
+    pump = pumpOnce();
+  };
+
+  /** Next frame from the agent, or `undefined` once the source has ended. */
+  const readNext = async (): Promise<AcpStreamMessage | undefined> => {
+    while (true) {
+      const queued = inbox.shift();
+      if (queued !== undefined) {
+        ensurePump();
+        return queued;
+      }
+      if (inboxEnded || isClosed()) return undefined;
+      ensurePump();
+      await new Promise<void>((resolve) => {
+        inboxWaiters.add(resolve);
+      });
+    }
+  };
+
+  /**
+   * Resolve once `inbox` is non-empty or the source ended; `false` on timeout.
+   *
+   * Waiting never consumes a frame, so a bounded wait that gives up leaves the
+   * frame in `inbox` for the next `pull` instead of stranding it in an
+   * abandoned promise.
+   */
+  const waitForFrame = async (timeoutMs: number): Promise<boolean> => {
+    if (inbox.length > 0 || inboxEnded || state === "closed") return true;
+    if (timeoutMs <= 0) return false;
+    ensurePump();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let wake: (() => void) | undefined;
+    const changed = new Promise<true>((resolve) => {
+      wake = () => resolve(true);
+      inboxWaiters.add(wake);
+    });
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([changed, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      // Leaving this waiter registered would keep resolving a dead promise.
+      if (wake) inboxWaiters.delete(wake);
+    }
+  };
+
+  /**
+   * Hold a `session/new` success response until the follow-up config update
+   * lands, folding that update's model list into the response Paseo reads.
+   *
+   * Paseo derives its provider catalog from this response alone and ignores a
+   * later `config_option_update`, so a provider that registers asynchronously
+   * after the session opens (dsh-workbuddy-bridge) is otherwise invisible in
+   * the picker. Bounded by the configured discovery window; frames that arrive
+   * during the wait are set aside in `mergeBuffer` and delivered afterwards in
+   * their original order, through the same path as any other frame.
+   */
+  const holdSessionOpenForConfig = async (
+    message: AcpStreamMessage,
+  ): Promise<AcpStreamMessage> => {
+    if (!isResponseFrame(message) || hasOwn(message, "error")) return message;
+    const request = pendingConfigRequests.get(message.id);
+    if (request?.method !== "session/new") return message;
+    const result = message.result;
+    if (!isRecord(result) || typeof result.sessionId !== "string") return message;
+    if (!Array.isArray(result.configOptions)) return message;
+    // Real sessions bypass this wait; catalog probes use a bounded window.
+    if (mergeLimitMs <= 0) return message;
+    // Discovery creates one session; never delay subsequent opens on the stream.
+    if (mergedSessionOpen) return message;
+    mergedSessionOpen = true;
+
+    const sessionId = result.sessionId;
+    const overallDeadline = Date.now() + mergeLimitMs;
+    let configOptions: unknown[] = result.configOptions;
+    let folded = false;
+    while (Date.now() < overallDeadline) {
+      const remaining = Math.max(0, overallDeadline - Date.now());
+      if (!(await waitForFrame(remaining))) break;
+      if (state === "closed") return message;
+
+      let progressed = false;
+      while (inbox.length > 0) {
+        const head = inbox.shift() as AcpStreamMessage;
+        const options = configUpdateFor(head, sessionId);
+        if (options === undefined) {
+          mergeBuffer.push(head);
+        } else {
+          configOptions = options;
+          folded = true;
+        }
+        progressed = true;
+      }
+      if (!progressed) break;
+    }
+    if (!folded) return message;
+
+    return {
+      ...message,
+      result: { ...result, configOptions },
+    } as AcpStreamMessage;
+  };
+
+  /**
+   * The config options carried by a `config_option_update` for `sessionId`,
+   * or `undefined` for any other frame.
+   */
+  const configUpdateFor = (
+    message: AcpStreamMessage,
+    sessionId: string,
+  ): unknown[] | undefined => {
+    if (!isNotificationFrame(message) || message.method !== "session/update") return undefined;
+    const params = (message as RecordValue).params;
+    if (!isRecord(params) || params.sessionId !== sessionId) return undefined;
+    const update = params.update;
+    if (!isRecord(update) || update.sessionUpdate !== "config_option_update") return undefined;
+    return Array.isArray(update.configOptions) ? update.configOptions : undefined;
+  };
 
   const close = (reason?: unknown): Promise<void> => {
     if (closePromise) {
@@ -376,6 +593,9 @@ export function createAcpCompatibilityStream(
     pendingLoads.clear();
     pendingConfigRequests.clear();
     providerDefaultIds.clear();
+    mergeBuffer.length = 0;
+    // Release any wait that would otherwise outlive the stream.
+    notifyInbox();
     closePromise = (async () => {
       const results = await Promise.allSettled([
         reader.cancel(reason),
@@ -410,34 +630,50 @@ export function createAcpCompatibilityStream(
     void close(normalized).catch(() => undefined);
   }
 
+  /**
+   * Deliver one source frame to the consumer, running replay and translation.
+   *
+   * Every frame reaches the consumer through here — whether it came straight
+   * from the pump, out of `mergeBuffer`, or was held back while a session-open
+   * response was being merged — so a buffered frame can never skip the
+   * `pendingLoads` replay handling that a direct one receives.
+   */
+  const deliver = async (
+    controller: ReadableStreamDefaultController<AcpStreamMessage>,
+    raw: AcpStreamMessage,
+  ): Promise<void> => {
+    const message = assertAcpStreamMessage(raw as AnyMessage);
+    if (isResponseFrame(message)) {
+      const load = pendingLoads.get(message.id);
+      pendingLoads.delete(message.id);
+      if (load && replayEnv && !hasOwn(message, "error")) {
+        // Paseo must receive history before the translated load resolves.
+        const replay = await buildSessionReplay(load, replayEnv);
+        if (state === "closed") return;
+        for (const frame of replay.frames) controller.enqueue(transformInbound(frame));
+        if (replay.failure) onReplayFailure?.(replay.failure);
+      }
+    }
+    const merged = await holdSessionOpenForConfig(message);
+    if (state === "closed") return;
+    controller.enqueue(transformInbound(merged));
+  };
+
   const readable = new ReadableStream<AcpStreamMessage>({
     start(controller) {
       readableController = controller;
     },
     async pull(controller) {
       try {
-        const next = await reader.read();
-        if (next.done) {
+        const next = mergeBuffer.shift() ?? (await readNext());
+        if (next === undefined) {
           await close(new Error("DeepSeek Harness ACP stdio reached EOF"));
           if (!failed) {
             controller.close();
           }
           return;
         }
-
-        const message = assertAcpStreamMessage(next.value as AnyMessage);
-        if (isResponseFrame(message)) {
-          const load = pendingLoads.get(message.id);
-          pendingLoads.delete(message.id);
-          if (load && replayEnv && !hasOwn(message, "error")) {
-            // Paseo must receive history before the translated load resolves.
-            const replay = await buildSessionReplay(load, replayEnv);
-            if (state === "closed") return;
-            for (const frame of replay.frames) controller.enqueue(transformInbound(frame));
-            if (replay.failure) onReplayFailure?.(replay.failure);
-          }
-        }
-        controller.enqueue(transformInbound(message));
+        await deliver(controller, next);
       } catch (error) {
         fail(error);
       }
