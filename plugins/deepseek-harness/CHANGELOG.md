@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0-beta.25 — 2026-12-13
+
+- Resolve relative DSH_HOME before launch so the CLI and local history replay
+  use the same configuration root. Match the saved working directory and
+  session ID so an unrelated log cannot hide the correct transcript.
+- Remove private values from startup, status and ACP error diagnostics. Fall
+  back to .env when the primary credential file is malformed.
+- Reuse a valid image preview within one replay, preserving transcript order
+  and the preview deadline.
+- Official DSH 0.2.2-rc.5 still rejects duplicate session IDs across projects
+  before the plugin receives a successful resume response.
+  [#82](https://github.com/geoqiao/paseo-stuff/pull/82)
+
 ## 0.1.0-beta.24 — 2026-12-13
 
 - Apply Paseo's system prompt to new and resumed DSH sessions. The connector
