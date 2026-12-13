@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta.11 — 2026-12-13
+
+- Keep shell variables and inline code readable next to formulas. Render multiline display formulas with a TeX row break followed by a literal closing bracket, and keep empty `math` fences as Markdown or code. [#78](https://github.com/geoqiao/paseo-stuff/pull/78) [#83](https://github.com/geoqiao/paseo-stuff/pull/83)
+- Give genuine GenUI fences a chance to render and preserve formulas beside literal fence examples. GenUI 0.3.3 can still misread those examples in its own scanner. [#83](https://github.com/geoqiao/paseo-stuff/pull/83)
+- Reuse source lines to parse long replies with many fences and shorten rendering waits for replies with many new formulas. Accept more host foreground color formats. [#78](https://github.com/geoqiao/paseo-stuff/pull/78) [#79](https://github.com/geoqiao/paseo-stuff/pull/79) [#83](https://github.com/geoqiao/paseo-stuff/pull/83)
+- Typecheck, lint and 177 tests pass with Paseo SDKs 0.13.2 and 0.16.2. This release's client checks use host fixtures and Hermes. Live client timing was outside the verification scope.
+
 ## 0.1.0-beta.10 — 2026-12-09
 
 - Retry transient renderer-busy responses so completed replies with more than 16 distinct formulas can finish rendering. Tap the LaTeX source of an inline formula to retry if the request still fails. [Issue #75](https://github.com/geoqiao/paseo-stuff/issues/75)

@@ -4,7 +4,7 @@ Render **block and inline LaTeX inside assistant reply bodies**. Block formulas 
 muted English action row: **Show LaTeX** and **Copy LaTeX**. Inline formulas sit in the
 text; tap one to see its source. No extra panel or duplicate message toolbar.
 
-> **Experimental beta, 0.1.0-beta.10.** Requires Paseo app and daemon **0.13.0 or newer**
+> **Experimental beta, 0.1.0-beta.11.** Requires Paseo app and daemon **0.13.0 or newer**
 > and is checked against Paseo 0.16.2. Older Paseo releases are not supported; on Paseo
 > 0.9 to 0.12, keep [0.1.0-beta.6](https://www.npmjs.com/package/paseo-math-renderer/v/0.1.0-beta.6).
 > Replies stay native while streaming; supported formulas render after completion, and
@@ -30,7 +30,7 @@ paseo --host <host:port> plugin ls
 To install the published npm package directly:
 
 ```sh
-paseo plugin add npm:paseo-math-renderer@0.1.0-beta.10 --host <host:port>
+paseo plugin add npm:paseo-math-renderer@0.1.0-beta.11 --host <host:port>
 ```
 
 Paseo installs the package's runtime dependencies (MathJax and resvg) from its
@@ -42,7 +42,7 @@ typecheck.
 To install the pinned prerelease directly from Git instead:
 
 ```sh
-paseo plugin add git:geoqiao/paseo-stuff:plugins/math-renderer --ref math-renderer-v0.1.0-beta.10 --host <host:port>
+paseo plugin add git:geoqiao/paseo-stuff:plugins/math-renderer --ref math-renderer-v0.1.0-beta.11 --host <host:port>
 ```
 
 Paseo reads a bare `owner/name` source as a registry ID, so the `git:` prefix is
@@ -103,12 +103,13 @@ or wrap the entire reply in a code fence.
 
 ## Limitations
 
-- Completed replies with a fence recognized by GenUI 0.3.3, such as `ui`, `app`,
+- Completed replies with a GenUI fence, such as `ui`, `app`,
   `ui.json` or `app.html`, are left for the live-UI plugin. When only Math Renderer
   is installed, replies that mix formulas with those fences use native Markdown.
   This workaround accommodates live-UI installation IDs that sort after Math
   Renderer in Paseo's first-wins transformer order. Priority and block-level
   composition are tracked in [Paseo #10486](https://github.com/getpaseo/paseo/issues/10486).
+  GenUI 0.3.3 can still misinterpret literal fence examples in its own parser.
 - Inline formulas are images, so a long formula does not wrap across lines.
   Punctuation after a formula is joined to it with an invisible U+2060 word joiner,
   which appears in copied text.
