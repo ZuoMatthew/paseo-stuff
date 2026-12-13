@@ -84,15 +84,24 @@ describe.sequential("DeepSeek Harness provider", () => {
     const promptPatches = async (log: string) =>
       ((await readFakeSpawnLog(log)) as PatchRecord[]).filter((entry) => entry.event === "startup-patch" && entry.id === "system-prompt");
 
-    async function openWith(name: string, systemPrompt: string | undefined, env: Record<string, string | undefined> = {}) {
+    async function openWith(
+      name: string,
+      systemPrompt: string | undefined,
+      env: Record<string, string | undefined> = {},
+      { appArgs = [], resume = false }: { appArgs?: string[]; resume?: boolean } = {},
+    ) {
       const spawnLog = join(testRoot, "system-prompt-" + name + ".jsonl");
       await writeFile(spawnLog, "");
       let failed: ProviderEvent | undefined;
       await withEnvironment({ DSH_FAKE_SPAWN_LOG: spawnLog, ...env }, async () => {
-        const connection = await connect();
+        const provider = createDeepSeekHarnessProvider();
+        const request = connectRequest();
+        request.launch!.args.push(...appArgs);
+        const connection = await provider.connect(request);
         const collector = collect(connection);
         try {
-          const input = openInput("system-prompt-" + name, cwdA, "system-prompt-" + name, "skip");
+          const input = openInput("system-prompt-" + name, cwdA, "system-prompt-" + name, "skip",
+            resume ? nativePersistence("previous-native-session") : undefined);
           if (systemPrompt === undefined) delete input.config.systemPrompt;
           else input.config.systemPrompt = systemPrompt;
           await connection.send(input);
@@ -127,6 +136,63 @@ describe.sequential("DeepSeek Harness provider", () => {
         });
         expect(failed).toBeUndefined();
         expect((await promptPatches(spawnLog))[0]?.config.personaSuffix).toBe("Instructions.");
+        const patches = await readFakeSpawnLog(spawnLog);
+        expect(patches.some((record) => record.event === "startup-patch" && "id" in record && record.id === "acp"))
+          .toBe(version === "0.2.1-rc.5");
+      }
+    });
+
+    it("keeps a UTF-8 suffix split across dump chunks when resuming", async () => {
+      const { spawnLog, failed, records } = await openWith("split-utf8", "Resume instructions.", {
+        DSH_FAKE_SYSTEM_PROMPT_ROW: "split-utf8",
+      }, { resume: true });
+      expect(failed).toBeUndefined();
+      const patches = await promptPatches(spawnLog);
+      expect(patches.map((patch) => patch.config.personaSuffix))
+        .toEqual(["原有指令 {{model}}。\n\nResume instructions."]);
+      const loads = records.filter((record) => record.event === "load");
+      expect(loads).toHaveLength(1);
+      expect(loads[0].pid).toBe(patches[0].pid);
+      expect(loads[0]).toMatchObject({ method: "session/resume" });
+    });
+
+    it("keeps explicitly separated custom app arguments out of probes and after the startup patch", async () => {
+      const appArgs = ["--", "app-input", "--patch", "app-owned"];
+      const { failed, records } = await openWith("args", "Instructions.", {}, { appArgs });
+      expect(failed).toBeUndefined();
+      const starts = records.filter((record) => record.event === "start");
+      const probes = starts.filter((record) => record.args.includes("--dump-config") || record.args.includes("--version"));
+      expect(probes.some((record) => record.args.includes("--dump-config"))).toBe(true);
+      expect(probes.every((record) => !record.args.includes("--"))).toBe(true);
+      const patched = starts.find((record) => record.marker === "system-prompt-args" && record.args.includes("--"));
+      expect(patched?.args.slice(-6)).toEqual(["--patch", expect.stringContaining("paseo-dsh-system-prompt-"), ...appArgs]);
+    });
+
+    it("removes the prompt file even if deleting the image patch fails", async () => {
+      const logPath = join(testRoot, "patch-close-failure.log");
+      const resources = new Set<ConnectorResource>();
+      const stream = await createDshAcpStream({
+        launch: testLaunch(), cwd: cwdA, resources, systemPrompt: "Temporary instructions.",
+        env: { DSH_FAKE_VERSION: "0.2.1-rc.5", DSH_FAKE_SPAWN_LOG: logPath },
+      });
+      const image = [...resources].find((resource) => "path" in resource && String(resource.path).includes("paseo-dsh-image-"));
+      if (!image) {
+        await stream.close();
+        throw new Error("Expected image overlay resource");
+      }
+      const failure = vi.spyOn(image, "close").mockRejectedValueOnce(new Error("synthetic remove failure"));
+      try {
+        const records = await waitForFakeSpawnLog(logPath, (entries) => entries.filter((entry) => entry.event === "startup-patch").length === 2);
+        const [prompt] = records.filter((record) => record.event === "startup-patch" && "id" in record && record.id === "system-prompt");
+        await expect(stream.close()).rejects.toThrow(/cleanup|remove failure/i);
+        expect(prompt).toHaveProperty("path");
+        await expect(stat((prompt as PatchRecord).path)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(resources.has(image)).toBe(true);
+        await expect(image.close()).resolves.toBeUndefined();
+      } finally {
+        failure.mockRestore();
+        await Promise.allSettled([stream.close(), ...[...resources].map((resource) => resource.close())]);
+        await image.close();
       }
     });
 
@@ -144,16 +210,26 @@ describe.sequential("DeepSeek Harness provider", () => {
       }
     });
 
-    it.each(["missing", "foreign", "disabled", "broken"])(
-      "never starts the session without the instructions when the row is %s",
-      async (mode) => {
+    it.each([
+      ["missing", "no \"system-prompt\" row"],
+      ["foreign", "is not @deepseek-ai/dsh-system-prompt"],
+      ["disabled", "is disabled"],
+      ["broken", "could not be parsed"],
+      ["oversized", "dump is too large"],
+      ["invalid-utf8", "dump is not valid UTF-8"],
+    ])(
+      "never starts the session without the instructions after a %s config inspection",
+      async (mode, diagnostic) => {
         const { failed, records } = await openWith("refused-" + mode, "Instructions.",
-          mode === "broken" ? { DSH_FAKE_CONFIG_DUMP: "broken" } : { DSH_FAKE_SYSTEM_PROMPT_ROW: mode });
-        expect(failed).toBeDefined();
-        expect(JSON.stringify(failed)).toContain("cannot apply Paseo system instructions");
+          mode === "broken" || mode === "oversized" || mode === "invalid-utf8"
+            ? { DSH_FAKE_CONFIG_DUMP: mode } : { DSH_FAKE_SYSTEM_PROMPT_ROW: mode });
+        expect(failed).toMatchObject({
+          type: "request.failed",
+          error: { message: expect.stringContaining(diagnostic) },
+        });
         expect(records.filter((record) => record.event === "start"
           && !record.args.includes("--version") && !record.args.includes("--dump-config")
-          && record.args.includes("--patch"))).toEqual([]);
+          && record.marker === "system-prompt-refused-" + mode)).toEqual([]);
       },
     );
   });

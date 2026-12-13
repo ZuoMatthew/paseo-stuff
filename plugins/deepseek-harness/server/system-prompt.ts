@@ -1,9 +1,8 @@
 import { Document, isMap, isScalar, parseDocument } from "yaml";
 
 /**
- * Paseo's `systemPrompt` (agent profile prompt plus plugin instructions) reaches DSH as the
- * `personaSuffix` of its `system-prompt` row, through a per-process startup patch. DSH renders
- * that suffix after its first-party guidance, the same place Claude Code appends instructions.
+ * Paseo's `systemPrompt` is appended to the global `personaSuffix` through a per-process
+ * startup patch. A custom DSH profile can shadow that suffix or replace the entire prompt.
  *
  * A DSH patch replaces a row's whole config map, so the patch starts from the row as the
  * profile composes it (from `--dump-config`) and changes only `personaSuffix`. `personaSuffix`,
@@ -46,7 +45,14 @@ export function systemPromptBase(source: string): SystemPromptBase {
   if (doc.getIn([index, "name"]) !== SYSTEM_PROMPT_PACKAGE) {
     return { error: `its "${SYSTEM_PROMPT_ROW}" row is not ${SYSTEM_PROMPT_PACKAGE}` };
   }
-  if (doc.getIn([index, "disabled"])) return { error: `its "${SYSTEM_PROMPT_ROW}" row is disabled` };
+  const disabled = doc.getIn([index, "disabled"], true);
+  if (isScalar(disabled) && disabled.value === true) {
+    return { error: `its "${SYSTEM_PROMPT_ROW}" row is disabled` };
+  }
+  if (disabled !== undefined && (!isScalar(disabled) || disabled.value !== false ||
+      (disabled.tag !== undefined && disabled.tag !== "tag:yaml.org,2002:bool"))) {
+    return { error: `its "${SYSTEM_PROMPT_ROW}" row does not have a static enabled state` };
+  }
   const config = doc.getIn([index, "config"], true);
   if (config !== undefined && config !== null && !isMap(config)) {
     return { error: `its "${SYSTEM_PROMPT_ROW}" config is not a map` };

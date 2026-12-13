@@ -52,11 +52,19 @@ if (args[0] !== "--profile" || args[1] !== expectedProfile) {
 }
 
 if (args.includes("--dump-config")) {
+  if (args.includes("--")) process.exit(2);
   if (process.env.DSH_FAKE_CONFIG_DUMP === "hang") await new Promise(() => setInterval(() => {}, 1_000));
   if (process.env.DSH_FAKE_CONFIG_DUMP === "broken") { process.stdout.write("- ["); process.exit(0); }
-  if (process.env.DSH_FAKE_CONFIG_DUMP === "oversized") { process.stdout.write("x".repeat(256 * 1024 + 2)); process.exit(0); }
+  if (process.env.DSH_FAKE_CONFIG_DUMP === "oversized") {
+    await new Promise((resolve) => process.stdout.write("界".repeat(100 * 1024), resolve));
+    process.exit(0);
+  }
+  if (process.env.DSH_FAKE_CONFIG_DUMP === "invalid-utf8") {
+    await new Promise((resolve) => process.stdout.write(Buffer.from([0xff]), resolve));
+    process.exit(0);
+  }
   const systemPromptRow = process.env.DSH_FAKE_SYSTEM_PROMPT_ROW ?? "default";
-  process.stdout.write(JSON.stringify([
+  const dump = JSON.stringify([
     ...systemPromptRow === "missing" ? [] : [{
       id: "system-prompt",
       name: systemPromptRow === "foreign" ? "@example/other-prompt" : "@deepseek-ai/dsh-system-prompt",
@@ -64,18 +72,29 @@ if (args.includes("--dump-config")) {
       config: {
         personaPrefix: "You are a coding agent powered by the {{model}} model.",
         ...systemPromptRow === "suffix" ? { personaSuffix: "Operator suffix." } : {},
+        ...systemPromptRow === "split-utf8" ? { personaSuffix: "原有指令 {{model}}。" } : {},
       },
     }],
     { id: "agent-default-model", name: "@deepseek-ai/dsh-agent-default-model",
       config: { provider: "deepseek-official", model: "deepseek-flash" } },
     { id: "acp", name: "@deepseek-ai/dsh-acp",
       config: { provider: "deepseek-official", model: process.env.DSH_FAKE_CONFIG_DUMP === "custom" ? "deepseek-v4-pro" : "deepseek-v4-flash", sessionListPageSize: 7 } },
-  ]));
+  ]);
+  if (systemPromptRow === "split-utf8") {
+    const bytes = Buffer.from(dump);
+    const split = Buffer.byteLength(dump.slice(0, dump.indexOf("原"))) + 1;
+    await new Promise((resolve) => process.stdout.write(bytes.subarray(0, split), resolve));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => process.stdout.write(bytes.subarray(split), resolve));
+  } else {
+    await new Promise((resolve) => process.stdout.write(dump, resolve));
+  }
   process.exit(0);
 }
 // Every `--patch <path>` overlay, keyed by the row it patches.
 const patchRows = new Map();
-for (let index = args.indexOf("--patch"); index !== -1; index = args.indexOf("--patch", index + 2)) {
+const launcherArgs = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+for (let index = launcherArgs.indexOf("--patch"); index !== -1; index = launcherArgs.indexOf("--patch", index + 2)) {
   for (const row of parse(readFileSync(args[index + 1], "utf8"))) {
     patchRows.set(row.id, row.config);
     log("startup-patch", { path: args[index + 1], id: row.id, config: row.config });

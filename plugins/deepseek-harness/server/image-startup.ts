@@ -63,7 +63,13 @@ export function createImageStartupPatch(content: string): Promise<StartupPatch> 
 export async function createStartupPatch(content: string, label: string): Promise<StartupPatch> {
   const directory = await mkdtemp(join(tmpdir(), "paseo-dsh-" + label + "-"));
   const path = join(directory, "acp.patch.yml");
-  const close = () => rm(directory, { recursive: true, force: true });
+  let removing: Promise<void> | undefined;
+  const close = () => removing ??= rm(directory, {
+    recursive: true, force: true, maxRetries: 2, retryDelay: 50,
+  }).catch((error: unknown) => {
+    removing = undefined;
+    throw error;
+  });
   try {
     await writeFile(path, content, { mode: 0o600 });
     return { path, close };

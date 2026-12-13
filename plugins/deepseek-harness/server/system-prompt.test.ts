@@ -70,6 +70,7 @@ describe("systemPromptBase and systemPromptPatch", () => {
     ["duplicated", stockRow + "\n" + stockRow, /more than one "system-prompt" row/],
     ["foreign", stockRow.replace("@deepseek-ai/dsh-system-prompt", "@example/prompt"), /is not @deepseek-ai\/dsh-system-prompt/],
     ["disabled", stockRow + "\n  disabled: true", /is disabled/],
+    ["dynamic enablement", stockRow + '\n  disabled: !!js "false"', /does not have a static enabled state/],
     ["non-map config", "- id: system-prompt\n  name: '@deepseek-ai/dsh-system-prompt'\n  config: [1]", /config is not a map/],
     ["computed suffix", stockRow + "\n    personaSuffix: !!js process.env.X", /personaSuffix is not plain text/],
   ])("refuses a %s system-prompt row", (_name, row, message) => {

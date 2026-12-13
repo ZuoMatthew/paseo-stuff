@@ -1,5 +1,23 @@
 # Verification and limits
 
+## System prompts on new and resumed sessions (2026-12-13)
+
+- On macOS with Node 24.18.0, typecheck, lint and 323 tests pass with Paseo
+  SDK 0.11.4 and the no-save 0.16.2 target. Focused regressions cover UTF-8
+  chunk boundaries, invalid bytes, custom launcher arguments and patch cleanup.
+- With the 0.16.2 SDK and official DSH 0.2.2-rc.5, four synthetic turns made
+  requests to a loopback model stub. The shipped ACP profile kept its
+  configured Chinese prefix and suffix, applied Paseo's prompt on a fresh
+  session, sent the changed prompt on resume with the same native session ID,
+  and kept the configured text on a fresh session with a blank Paseo prompt.
+  The DeepSeek adapter sent the changed prompt as an in-history update with
+  the earlier prompt retained. A synthetic custom profile with a complete
+  prompt instead used that complete prompt. Normal shutdown removed the
+  temporary prompt overlays.
+- This probe used the provider SDK directly. The real Paseo app, Windows
+  prompt delivery, the minimum DSH version and DSH 0.3.0-rc.1 were outside
+  the probe.
+
 ## Beta.23 per-model reasoning in Paseo 0.18.1 (2026-11-30)
 
 - Typecheck, lint and all 283 tests pass with the pinned 0.11.4 SDK and the
@@ -963,9 +981,11 @@ host shutdown or external detached-process scenario.
 - Catalog discovery uses `session/new`; official DSH can retain those empty
   sessions. The plugin does not delete native records; replay reads only the requested
   session transcript under its resolved `DSH_HOME`.
-- DSH profile settings stay authoritative. Paseo's system prompt is appended as the
-  `personaSuffix` of the composed `system-prompt` row through a per-process startup
-  patch, or the session fails to open. Custom profiles must still provide ACP over stdio.
+- Paseo's system prompt is appended to the global `personaSuffix` through a
+  per-process startup patch. A failed dump or incompatible `system-prompt` row
+  prevents a prompted session from opening. A custom ACP profile can override
+  the global suffix at runtime with a scoped suffix or a complete prompt.
+  The dump describes composition, so the plugin cannot verify runtime precedence.
 - The CLI version guard is minimum-only (`0.1.5-rc.1`). Newer releases load
   without being tested; it does not pin the CLI's transitive packages or
   certify future dependency closures.

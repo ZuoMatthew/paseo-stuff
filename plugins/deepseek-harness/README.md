@@ -98,7 +98,12 @@ override in the daemon's `config.json` and run `paseo reload`:
 
 The array replaces the whole default command, so keep `--profile` with a
 profile that speaks ACP over stdio, not the web/TUI profile. Custom profiles
-are untested. Beta.12 and earlier read `DSH_PASEO_COMMAND` and
+and wrappers must forward DSH's `--version`, `--dump-config` and `--patch`
+launcher flags to support Paseo system prompts. Put app-only arguments after
+a `--` separator following `--profile <name>`. Paseo's plugin omits those
+arguments from probes and passes them unchanged to the app. If app arguments
+change how DSH composes or uses its system prompt, their behavior is outside
+this support. Beta.12 and earlier read `DSH_PASEO_COMMAND` and
 `DSH_PASEO_PROFILE` instead; move those values into `command`. Variables under
 `agents.providers.deepseek-harness.env` reach every DSH process. Session
 runtimes also get per-session Paseo overrides, so variables such as `DSH_HOME`
@@ -207,12 +212,18 @@ when DSH supplies native `session/load`. See [verification](docs/verification.md
 for the distinction between automated checks and daemon/UI testing.
 
 **Known side effects and boundaries:** catalog discovery uses ACP `session/new`
-and can leave empty sessions in DSH's native session list. DSH profile settings
-remain authoritative. Paseo's `systemPrompt` (agent profile prompt and plugin
-instructions) is appended as the `personaSuffix` of the composed `system-prompt`
-row through a private, per-process startup patch; a session whose configuration
-cannot carry it fails instead of starting without it, and each `{{` is broken with
-a zero-width space so DSH never reads it as a template variable. Real MCP services, Windows and native iOS/Android clients
+and can leave empty sessions in DSH's native session list. On new and resumed
+sessions with a Paseo `systemPrompt`, the plugin reads the current DSH config
+and appends the prompt to the global `personaSuffix` in a private, per-process
+startup patch. Each `{{` is broken with a zero-width space to avoid DSH template
+expansion. An unreadable config dump or an unavailable or incompatible
+`system-prompt` row stops the session from opening. The official ACP profile
+uses this suffix. A custom profile can override it with a scoped suffix or a
+complete system prompt. The config dump cannot detect these runtime overrides.
+DSH sends the resulting prompt to the model and can retain it in its session
+log after the temporary patch is removed. On resume, an adapter that supports
+in-history prompt updates can send earlier instructions alongside the update.
+Real MCP services, live Windows prompt delivery and native iOS/Android clients
 have not been exercised. See [verification](https://github.com/geoqiao/paseo-stuff/blob/main/plugins/deepseek-harness/docs/verification.md).
 
 ### Image input and ACP profiles

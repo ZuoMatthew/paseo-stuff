@@ -2,15 +2,12 @@
 
 ## Unreleased
 
-- Apply Paseo's system prompt (agent profile prompts and plugin instructions such
-  as `appendSystemPrompt`) to DSH sessions. It was silently dropped. The text is
-  appended after DSH's own guidance as the `personaSuffix` of the composed
-  `system-prompt` row, through a private per-process startup patch removed with
-  the process, and the row's other settings are kept. A session whose DSH
-  configuration cannot carry it (no usable `system-prompt` row, or an unreadable
-  `--dump-config`) fails to open instead of running without it. Each `{{` is
-  broken with a zero-width space because DSH reads `{{name}}` as a strict
-  template variable and has no escape.
+- Apply Paseo's system prompt to new and resumed DSH sessions. The connector
+  appends it to the global `personaSuffix` using a private startup patch and
+  preserves the composed row's other settings. An unreadable config or
+  incompatible row stops the session from opening. Custom profiles with scoped
+  or complete prompt overrides can replace the global suffix at runtime.
+  Each `{{` receives a zero-width space to avoid DSH template expansion.
 
 ## 0.1.0-beta.23 — 2026-11-30
 
