@@ -1,9 +1,60 @@
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "./markdown";
-import { transformMessage } from "../client/transform";
+import { parseMessage, transformMessage } from "../client/transform";
 
 const math = "$$x^2$$";
+function expectMessage(text: string, doc: ReturnType<typeof parseDocument>) {
+  const item = { type: "assistant_message" as const, text };
+  expect(parseDocument(text)).toEqual(doc);
+  expect(parseMessage(text)).toEqual(doc);
+  expect(transformMessage({ item, phase: "streaming" })).toBeUndefined();
+  const complete = transformMessage({ item, phase: "complete" });
+  if (doc?.formulas) expect(complete?.items[0].data).toEqual({ text });
+  else expect(complete).toBeUndefined();
+}
+
 describe("conservative Markdown + display math", () => {
+  it("keeps shell variables and inline code intact beside a formula", () => {
+    const shell = "Check $PATH and `$HOME`.";
+    expectMessage(shell, { formulas: 0, blocks: [{ kind: "markdown", text: shell }] });
+    expectMessage(shell + " Then use $x+1$.", {
+      formulas: 1, blocks: [{ kind: "paragraph", level: 0, inline: [
+        { kind: "text", text: "Check $PATH and " }, { kind: "code", text: "$HOME" },
+        { kind: "text", text: ". Then use " }, { kind: "math", tex: "x+1", raw: "$x+1$" },
+        { kind: "text", text: "." },
+      ] }],
+    });
+  });
+
+  it.each([
+    ["$$", "x^2\n+y", "$$"],
+    ["\\[", "x^2\n+y", "\\]"],
+    ["\\[", String.raw`\left[ a \\]`, "\\]"],
+    ["\\[", String.raw`\left[ a \\]` + "\n+y", "\\]"],
+    ["$$", String.raw`\$\$` + "\n+x", "$$"],
+  ])("accepts a multiline %s display with TeX %s", (open, tex, close) => {
+    const text = [open, tex, close].join("\n");
+    expectMessage(text, { formulas: 1, blocks: [{ kind: "math", tex, raw: text }] });
+  });
+
+  it.each(["", " \t\n", "$$$$\n", "\\[\\]\n", "$$\n  \n$$\n"])("keeps an empty math fence native with body %j", body => {
+    const fence = "```math\n" + body + "```";
+    const native = { kind: "markdown" as const, text: fence };
+    expectMessage(fence, { formulas: 0, blocks: [native] });
+    expectMessage(fence + "\n\n" + math, {
+      formulas: 1, blocks: [native, { kind: "math", tex: "x^2", raw: math }],
+    });
+  });
+
+  it("keeps an empty math fence as code in a container that has math", () => {
+    const text = "> ```math\n> ```\n>\n> $$x^2$$";
+    expectMessage(text, {
+      formulas: 1, blocks: [{ kind: "quote", start: 0, children: [
+        { kind: "code", text: "" }, { kind: "math", tex: "x^2", raw: "> $$x^2$$" },
+      ] }],
+    });
+  });
+
   it.each(["$$x^2$$", "$$\nx^2\n$$", "\\[\nx^2\n\\]", "```math\nx^2\n```"])("recognizes %s", text => {
     expect(parseDocument(text)?.formulas).toBe(1);
     expect(transformMessage({ item: { type: "assistant_message", text }, phase: "complete" })?.items[0].data).toEqual({ text });

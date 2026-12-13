@@ -42,13 +42,12 @@ md.block.ruler.before("fence", "display_math", (state, start, end, silent) => {
   let complete = sameLine;
   if (sameLine) tex = tail.slice(0, -2);
   else {
-    // A closing delimiter with trailing prose is unsupported, not a partial replacement.
-    if (tail.includes(closing)) return false;
     const lines = [tail];
     while (next < end) {
       const value = line(next);
       if (value.trim() === closing) { complete = true; next++; break; }
-      if (value.includes(closing)) return false;
+      // An escaped delimiter can be TeX, e.g. a row break followed by ].
+      if (unescapedIndex(value, closing) >= 0) return false;
       lines.push(value);
       next++;
     }
@@ -84,6 +83,8 @@ md.inline.ruler.before("escape", "inline_math", (state, silent) => {
   if (!shellPath && open.startsWith("$") && (at < 0 || /\s/.test(rest[open.length] ?? "") || /\s/.test(rest[at - 1] ?? ""))) return false;
   const length = shellPath?.length ?? (at < 0 ? open.length : at + close.length);
   const tex = at < 0 ? "" : rest.slice(open.length, at).trim();
+  // Leave backtick code to Markdown; a code span can contain the next '$'.
+  if (open === "$" && unescapedIndex(tex, "`") >= 0) return false;
   const formula = tex && (open === "\\(" || (open === "$" && !/\d/.test(rest[length] ?? "")));
   if (!silent) {
     const token = state.push(formula ? "math_inline" : "text", "", 0);
@@ -142,9 +143,9 @@ function definitions(references: References | undefined) {
     "[" + label + "]: <" + href + ">" + (title ? ' "' + title.replace(/["\\]/g, "\\$&") + '"' : ""));
   return lines.length ? "\n\n" + lines.join("\n") : "";
 }
-function hasMath(tokens: Token[], text: string) {
+function hasMath(tokens: Token[], lines: readonly string[]) {
   return tokens.some(t => t.type === "math_block" || t.type === "math_pending"
-    || (t.type === "fence" && t.info.trim() === "math" && closedFence(t, text))
+    || mathFenceTex(t, lines)
     || (t.type === "inline" && (t.children ?? []).some(child => child.type === "math_inline")));
 }
 // Top-level blocks with a formula become plugin blocks. Consecutive formula-free blocks
@@ -173,11 +174,17 @@ export function parseDocument(text: string): Document | null {
           out.push({ kind: t.type === "paragraph_open" ? "paragraph" : "heading",
             inline: items, level: Number(t.tag.slice(1)) || 0 });
           if (tokens[i++]?.type !== t.type.replace("_open", "_close")) throw new Error("Unclosed block");
-        } else if (t.type === "math_block" || (t.type === "fence" && t.info.trim() === "math" && closedFence(t, text))) {
+        } else if (t.type === "math_block") {
           formulas++;
-          out.push({ kind: "math", tex: t.type === "fence" ? fencedTex(t.content) : t.content.trim(), raw: source(t, text) });
-        } else if (t.type === "math_pending") out.push({ kind: "pending", text: source(t, text) });
-        else if (t.type === "fence" || t.type === "code_block") out.push({ kind: "code", text: t.content });
+          out.push({ kind: "math", tex: t.content.trim(), raw: source(t, lines) });
+        } else if (t.type === "math_pending") out.push({ kind: "pending", text: source(t, lines) });
+        else if (t.type === "fence" || t.type === "code_block") {
+          const tex = mathFenceTex(t, lines);
+          if (tex) {
+            formulas++;
+            out.push({ kind: "math", tex, raw: source(t, lines) });
+          } else out.push({ kind: "code", text: t.content });
+        }
         else if (t.type === "blockquote_open" || t.type === "bullet_list_open" || t.type === "ordered_list_open" || t.type === "list_item_open") {
           out.push({ kind: t.type === "blockquote_open" ? "quote" : t.type === "list_item_open" ? "item" : "list",
             start: t.type === "ordered_list_open" ? Number(t.attrGet("start") ?? 1) : 0,
@@ -200,12 +207,12 @@ export function parseDocument(text: string): Document | null {
       let end = i + 1;
       for (let depth = tokens[i].nesting; depth > 0; end++) depth += tokens[end].nesting;
       const group = tokens.slice(i, end);
-      if (hasMath(group, text)) {
+      if (hasMath(group, lines)) {
         flush();
         blocks.push(...take(undefined, 0, end));
       } else {
         const [from, to] = tokens[i].map ?? [0, 0];
-        const open = group.some(t => t.type === "fence" && !closedFence(t, text));
+        const open = group.some(t => t.type === "fence" && !closedFence(t, lines));
         native = native ? { from: native.from, to, open } : { from, to, open };
         i = end;
       }
@@ -213,6 +220,9 @@ export function parseDocument(text: string): Document | null {
     flush();
     return formulas <= MAX_FORMULAS ? { blocks, formulas } : null;
   } catch { return null; }
+}
+function mathFenceTex(t: Token, lines: readonly string[]) {
+  if (t.type === "fence" && t.info.trim() === "math" && closedFence(t, lines)) return fencedTex(t.content);
 }
 // Accept one redundant outer display pair in a math fence, without changing raw
 // source or silently combining multiple expressions into a single TeX input.
@@ -224,16 +234,16 @@ function fencedTex(content: string) {
   return unescapedIndex(tex, close, open.length) === tex.length - close.length
     ? tex.slice(open.length, -close.length).trim() : tex;
 }
-function source(t: Token, text: string) {
-  return text.split("\n").slice(t.map?.[0] ?? 0, t.map?.[1] ?? 0).join("\n");
+function source(t: Token, lines: readonly string[]) {
+  return lines.slice(t.map?.[0] ?? 0, t.map?.[1] ?? 0).join("\n");
 }
-function closedFence(t: Token, text: string) {
+function closedFence(t: Token, lines: readonly string[]) {
   if (!t.map || t.map[1] - t.map[0] < 2) return false;
   // markdown-it excludes a real closer from content but includes it in map.
   // A marker line in the body (for example, four spaces deep) is not a closer.
   const contentLines = t.content.split("\n").length - Number(!t.content || t.content.endsWith("\n"));
   if (contentLines === t.map[1] - t.map[0] - 1) return false;
-  const last = text.split("\n")[t.map[1] - 1]?.replace(/^(?:\s*>\s*)+/, "").trim() ?? "";
+  const last = lines[t.map[1] - 1]?.replace(/^(?:\s*>\s*)+/, "").trim() ?? "";
   // markdown-it only marks fenced content; verify a real closing fence for streaming.
   return last.length >= t.markup.length && last.split("").every(c => c === t.markup[0]);
 }

@@ -1,11 +1,13 @@
 import type { PluginTimelineTransformerContribution } from "@getpaseo/plugin/client";
-import { MATH_KIND } from "../shared/contracts";
+import { MATH_KIND, MAX_TEXT } from "../shared/contracts";
 import { parseDocument, type Document } from "../shared/markdown";
 
 // The renderer and transformer run in the same client bundle. Keep the
 // parsed blocks local so host snapshots still contain only the source text.
 const parsedMessages = new Map<string, Document>();
 export function parseMessage(text: string) {
+  // The renderer also calls this directly for persisted plugin items.
+  if (!text || text.length > MAX_TEXT || hasUiFence(text)) return null;
   const cached = parsedMessages.get(text);
   if (cached) {
     parsedMessages.delete(text);
@@ -20,22 +22,25 @@ export function parseMessage(text: string) {
   return parsed;
 }
 
-// Match findFences in paseo-plugin-genui@0.3.3 (shared/fallback.ts). The
-// language token ends at punctuation other than hyphens and underscores,
-// so ui.json and app.html are read as ui and app respectively.
+// Match the GenUI 0.3.3 language token: ui.json and app.html are ui and app.
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)/;
 
 /** True when the reply opens a ```ui or ```app fence another plugin renders live. */
 function hasUiFence(text: string): boolean {
+  if (!text.includes("```") && !text.includes("~~~")) return false;
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index++) {
-    const open = FENCE_OPEN.exec(lines[index] ?? "");
+    const line = lines[index];
+    const open = FENCE_OPEN.exec(line);
     if (open === null) continue;
-    const language = (open[2] ?? "").toLowerCase();
+    const [, marker, info] = open;
+    // CommonMark forbids backticks in a backtick fence's info string.
+    // A line such as ```js``` is inline code and cannot swallow a later fence.
+    if (marker[0] === "`" && line.includes("`", open[0].length)) continue;
+    const language = info.toLowerCase();
     if (language === "ui" || language === "app") return true;
     // A fence of another language swallows its body: a ```ui inside it is code
     // being quoted. Skip to the closing marker (or the end of the message).
-    const marker = open[1] ?? "```";
     const closing = new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
     let close = index + 1;
     while (close < lines.length && !closing.test(lines[close] ?? "")) close++;
@@ -53,7 +58,6 @@ export const transformMessage: PluginTimelineTransformerContribution<"assistant_
   // claims the reply. Yield when a live-UI fence is present so a later-sorting
   // UI installation gets a turn. With math-renderer alone, the reply stays native.
   // Temporary until Paseo supports priority or block composition (getpaseo/paseo#10486).
-  if (hasUiFence(item.text)) return undefined;
   if (!/(?:\$|\\[[(]|(?:`{3,}|~{3,})[ \t]*math\b)/.test(item.text)) return undefined;
   const parsed = parseMessage(item.text);
   if (!parsed?.formulas) return undefined;

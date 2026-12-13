@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { transformMessage } from "../client/transform";
+import { parseMessage, transformMessage } from "../client/transform";
 import { MATH_KIND } from "../shared/contracts";
 import { createStreamPresentation, transformTimelineItem } from "./host";
 
@@ -29,6 +29,23 @@ describe("generative-UI replies", () => {
     expect(transform(FORMULA, "streaming")).toBeUndefined();
     expect(transform(MIXED, "streaming")).toBeUndefined();
   });
+
+  it.each(["```ui``` is inline code, and $x + 1 = 2$", "```ui`not-a-fence`\n\n" + FORMULA])(
+    "preserves formulas beside a literal UI opener %j", text => {
+      expect(parseMessage(text)?.formulas).toBe(1);
+      expect(transform(text, "streaming")).toBeUndefined();
+      expect(transform(text)?.items).toMatchObject([{ kind: MATH_KIND, data: { text } }]);
+    },
+  );
+
+  it.each(["```js``` inline code", "```js `invalid info`", "```app``` inline code"])(
+    "yields a real UI fence after a literal opener %j", prefix => {
+      const text = `${prefix}\n\n${MIXED}`;
+      expect(parseMessage(text)).toBeNull();
+      expect(transform(text, "streaming")).toBeUndefined();
+      expect(transform(text)).toBeUndefined();
+    },
+  );
 
   it.each([
     "````markdown\n```ui\nCard()\n```\n````",
@@ -65,16 +82,18 @@ describe("Paseo 0.16.2 first-wins transformer chain", () => {
     }).tail;
   };
 
-  it("hands the mixed reply to a UI installation that sorts after math-renderer", () => {
-    const math = vi.fn(transformMessage);
-    const ui = vi.fn<typeof transformMessage>(({ item }) => item.text === MIXED ? {
-      items: [{ type: "plugin", kind: "genui-block", version: 1, data: { language: "ui" } }],
-    } : undefined);
-    const rows = present(source(MIXED), [installedPlugin("z-genui", ui), installedPlugin("math-renderer", math)]);
+  it.each([MIXED, "```js``` inline code\n\n" + MIXED])(
+    "hands the mixed reply %j to a UI installation that sorts after math-renderer", text => {
+      const math = vi.fn(transformMessage);
+      const ui = vi.fn<typeof transformMessage>(({ item }) => item.text === text ? {
+        items: [{ type: "plugin", kind: "genui-block", version: 1, data: { language: "ui" } }],
+      } : undefined);
+      const rows = present(source(text), [installedPlugin("z-genui", ui), installedPlugin("math-renderer", math)]);
 
-    expect(math).toHaveBeenCalledBefore(ui);
-    expect(rows).toMatchObject([{ kind: "plugin", itemKind: "genui-block", pluginId: "z-genui" }]);
-  });
+      expect(math).toHaveBeenCalledBefore(ui);
+      expect(rows).toMatchObject([{ kind: "plugin", itemKind: "genui-block", pluginId: "z-genui" }]);
+    },
+  );
 
   it("keeps a mixed reply native and renders a pure formula with only math-renderer installed", () => {
     const plugins = [installedPlugin("math-renderer", transformMessage)];
