@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, open, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, opendir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +13,7 @@ import { materializeDshImage } from "./image-attachments";
 import { buildSessionReplay } from "./session-replay";
 
 vi.mock("./image-attachments", { spy: true });
+vi.mock("node:fs/promises", { spy: true });
 
 let home: string;
 const target = { sessionId: "synthetic-session", cwd: "/synthetic/workspace" };
@@ -23,6 +24,8 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.mocked(materializeDshImage).mockRestore();
+  vi.mocked(open).mockClear();
+  vi.mocked(opendir).mockRestore();
   vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
 });
@@ -97,6 +100,32 @@ describe("DSH v4 transcript replay", () => {
     expect(await buildSessionReplay({ ...target, cwd: home }, { DSH_HOME: home }))
       .toEqual({ frames: [], failure: "missing" });
   });
+
+  it.each(["newer generation", "corrupt log"])(
+    "matches the project in either traversal order despite a same-ID %s",
+    async (scenario) => {
+      const path = await writeReplayFixture(home);
+      const expected = await result();
+      expect(expected.frames).toHaveLength(6);
+      const root = join(home, "sessions");
+      await rename(join(root, "synthetic-project"), join(root, "matching-project"));
+      await writeReplayFixture(home, target.sessionId, "/other/workspace");
+      if (scenario === "newer generation") {
+        await writeFile(join(dirname(path), "session.v5.jsonl.zstd"), "new format");
+      } else {
+        await writeFile(path, "unreadable same-ID log");
+      }
+      const entries = await readdir(root, { withFileTypes: true });
+      for (const names of [["synthetic-project", "matching-project"], ["matching-project", "synthetic-project"]]) {
+        vi.mocked(opendir).mockImplementationOnce(async () => ({
+          async *[Symbol.asyncIterator]() {
+            for (const name of names) yield entries.find((entry) => entry.name === name)!;
+          },
+        }) as Awaited<ReturnType<typeof opendir>>);
+        expect(await result()).toEqual(expected);
+      }
+    },
+  );
 
   it.each(["missing", "corrupt", "unsupported", "limit", "unavailable"] as const)(
     "returns only frames and a safe classified reason for %s",
@@ -503,6 +532,50 @@ describe("DSH v4 transcript replay", () => {
     expect(paths).toHaveLength(2);
     for (const path of paths) expect(await readFile(path)).toEqual(imageBytes);
   });
+
+  it.each(["no images", "same image", "different images", "preview removed", "warm cache"] as const)(
+    "reuses only verified same-replay previews with identical frames: %s",
+    async (scenario) => {
+      const secondBytes = Buffer.concat([imageBytes, Buffer.from([1])]);
+      const sources = new Set([
+        await realpath(await writeImageAttachment()),
+        await realpath(await writeImageAttachment(secondBytes)),
+      ]);
+      const secondHash = createHash("sha256").update(secondBytes).digest("hex");
+      const cache = join(home, ".paseo-dsh-image-cache");
+      const materialize = vi.mocked(materializeDshImage);
+      const actual = (await vi.importActual<typeof import("./image-attachments")>("./image-attachments")).materializeDshImage;
+      await addUserImages(...(scenario === "no images" ? []
+        : [imageBlock(), imageBlock(scenario === "different images" ? secondHash : imageHash)]));
+
+      const run = async (reuse: boolean) => {
+        await rm(cache, { recursive: true, force: true });
+        if (scenario === "warm cache") await actual({ hash: imageHash, mediaType: "image/png" }, home);
+        vi.mocked(open).mockClear();
+        let previews = 0;
+        materialize.mockImplementation(async (attachment, root, signal, pinned, directories) => {
+          if (!reuse && directories) directories.previews = undefined;
+          const path = await actual(attachment, root, signal, pinned, directories);
+          if (++previews === 1 && path && scenario === "preview removed") await rm(path);
+          return path;
+        });
+        const outcome = await result();
+        expect(outcome.failure).toBeUndefined();
+        const sourceReads = vi.mocked(open).mock.calls.filter(([path]) =>
+          typeof path === "string" && sources.has(path)).length;
+        const paths = imagePaths(outcome.frames.map((frame) => (frame as any).params.update));
+        return { frames: outcome.frames, sourceReads, previews: await Promise.all(paths.map((path) => readFile(path))) };
+      };
+      const baseline = await run(false);
+      const reused = await run(true);
+      const expectedImages = scenario === "no images" ? [] : [imageBytes, scenario === "different images" ? secondBytes : imageBytes];
+      expect(baseline.previews).toEqual(expectedImages);
+      expect(reused.frames).toEqual(baseline.frames);
+      expect(reused.previews).toEqual(baseline.previews);
+      expect(baseline.sourceReads).toBe(expectedImages.length);
+      expect(reused.sourceReads).toBe(scenario === "same image" || scenario === "warm cache" ? 1 : expectedImages.length);
+    },
+  );
 
   it("keeps an image-only user message as a markdown image", async () => {
     await writeImageAttachment();

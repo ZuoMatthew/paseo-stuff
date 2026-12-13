@@ -150,7 +150,13 @@ async function readStoredKey(path: string): Promise<string | undefined> {
   const text = await readOptional(path);
   if (text === undefined) return undefined;
   // DSH's version-1 layout: `version: 1` with names under `refs`.
-  const document: unknown = parse(text);
+  let document: unknown;
+  try {
+    document = parse(text, { logLevel: "silent" });
+  } catch {
+    // YAML errors can contain credential values. Try the .env fallback.
+    return undefined;
+  }
   if (!isRecord(document) || document.version !== 1 || !isRecord(document.refs)) {
     return undefined;
   }

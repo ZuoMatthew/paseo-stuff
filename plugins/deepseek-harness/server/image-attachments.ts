@@ -37,6 +37,7 @@ export interface DshImageAttachment {
 export interface ImageReplayDirectories {
   objects?: Promise<string>;
   home?: Promise<string>;
+  previews?: Map<string, { path: string; preview: BigIntStats; source: BigIntStats }>;
 }
 
 /** Reads the attachment reference carried by a DSH v4 image block. */
@@ -64,6 +65,22 @@ export async function materializeDshImage(
     const bucket = join(objects, attachment.hash.slice(0, 2));
     await checkDirectory(bucket, signal, false);
     const source = join(bucket, attachment.hash);
+    const filename = `${attachment.hash}.${format.extension}`;
+    const prior = directories.previews?.get(filename);
+    if (prior) {
+      const cache = dirname(prior.path);
+      const [currentPreview, currentSource, canonicalCache, canonicalSource, privateCache] = await Promise.all([
+        lstat(prior.path, { bigint: true }).catch(() => undefined),
+        lstat(source, { bigint: true }).catch(() => undefined),
+        realpath(cache).catch(() => undefined),
+        realpath(source).catch(() => undefined),
+        checkDirectory(cache, signal, true).then(() => true, () => false),
+      ]);
+      signal.throwIfAborted();
+      if (currentPreview && currentSource && privateCache && canonicalCache === cache && canonicalSource === source &&
+        sameFile(prior.preview, currentPreview) && sameFile(prior.source, currentSource)) return prior.path;
+      directories.previews?.delete(filename);
+    }
     const { bytes, entry } = await readImageFile(source, signal);
     if (createHash("sha256").update(bytes).digest("hex") !== attachment.hash ||
       !format.matches(bytes)) return null;
@@ -79,7 +96,13 @@ export async function materializeDshImage(
     await checkDirectory(cache, signal, true);
     signal.throwIfAborted();
     if (relative(cache, await realpath(cache)) !== "") return null;
-    const target = join(cache, `${attachment.hash}.${format.extension}`);
+    const target = join(cache, filename);
+    const rememberPreview = async () => {
+      if (directories.previews) {
+        const preview = await lstat(target, { bigint: true }).catch(() => undefined);
+        if (preview?.isFile()) directories.previews.set(filename, { path: target, preview, source: entry });
+      }
+    };
     const release = await lockCache(cache, signal);
     try {
       signal.throwIfAborted();
@@ -91,6 +114,7 @@ export async function materializeDshImage(
       if (existing?.bytes.equals(bytes)) {
         const now = new Date();
         await utimes(target, now, now);
+        await rememberPreview();
         signal.throwIfAborted();
         return target;
       }
@@ -101,6 +125,7 @@ export async function materializeDshImage(
         await writeFile(staging, bytes, { flag: "wx", mode: 0o600, signal });
         signal.throwIfAborted();
         await rename(staging, target);
+        await rememberPreview();
         if (signal.aborted) {
           await unlink(target);
           return null;

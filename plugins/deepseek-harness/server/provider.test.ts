@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,7 +76,7 @@ afterAll(async () => {
 describe.sequential("DeepSeek Harness provider", () => {
   it("ships the replay modules in the npm package", async () => {
     const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-    expect(pkg.files).toEqual(expect.arrayContaining(["server/session-replay.ts", "server/dsh-home.ts", "server/image-startup.ts"]));
+    expect(pkg.files).toEqual(expect.arrayContaining(["server/session-replay.ts", "server/dsh-home.ts", "server/image-startup.ts", "server/diagnostics.ts"]));
   });
 
   describe("Paseo system prompt", () => {
@@ -343,6 +343,37 @@ describe.sequential("DeepSeek Harness provider", () => {
         ]));
       } else {
         expect(history).toEqual([]);
+      }
+    } finally {
+      collector.unsubscribe();
+      await connection.close();
+    }
+  });
+
+  it("opens sessions from two working directories using the same relative DSH_HOME", async () => {
+    const dshHome = join(testRoot, "relative-dsh-home");
+    const nativeId = "shared-native-id";
+    await writeReplayFixture(dshHome, nativeId, cwdA, (rows) => { rows[2].data.content[0].text = "Project A history"; });
+    await rename(join(dshHome, "sessions", "synthetic-project"), join(dshHome, "sessions", "project-a"));
+    await writeReplayFixture(dshHome, nativeId, cwdB, (rows) => { rows[2].data.content[0].text = "Project B history"; });
+    const sdk = JSON.parse(await readFile(new URL("../node_modules/@getpaseo/plugin/package.json", import.meta.url), "utf8"));
+    const connection = await connect();
+    const collector = collect(connection);
+    try {
+      for (const [cwd, name] of [[cwdA, "A"], [cwdB, "B"]]) {
+        const id = "relative-" + name;
+        const input = openInput(id, cwd, id, "replay", nativePersistence(nativeId));
+        input.config.env = { ...input.config.env, DSH_HOME: "../relative-dsh-home" };
+        const start = collector.events.length;
+        await connection.send(input);
+        await waitForReady(collector, id, 3_000, start);
+        const events = collector.events.slice(start);
+        expect(events).not.toContainEqual(expect.objectContaining({ type: "session.notice" }));
+        if (Number(sdk.version.split(".")[1]) >= 13) {
+          const messages = events.flatMap((event) => event.type === "timeline.item" && event.item.type === "user_message"
+            ? [event.item.text] : []);
+          expect(messages).toEqual(["Project " + name + " history"]);
+        }
       }
     } finally {
       collector.unsubscribe();
@@ -1486,24 +1517,36 @@ describe.sequential("DeepSeek Harness provider", () => {
     expect(resources.size).toBe(0);
   });
 
-  it("redacts JSON credential fields from public-provider startup diagnostics", async () => {
+  it("redacts credentials, private headers and environment values from startup and status diagnostics", async () => {
     await withEnvironment(
       {
         DSH_FAKE_VERSION: "0.1.5-alpha.2",
-        DSH_FAKE_VERSION_STDERR: '{"apiKey":"review-secret","reason":"synthetic diagnostic"}',
+        PRIVATE_RUN_TOKEN: "marker-bare-env",
+        DSH_FAKE_VERSION_STDERR: JSON.stringify({
+          apiKey: "marker-api",
+          refreshToken: "marker-token",
+          headers: { "custom-routing": { nested: ["marker-header"] } },
+          env: { CUSTOM_VAR: "marker-env" },
+          reason: "synthetic diagnostic marker-bare-env",
+        }) + '\nX-Private-Header: "marker-line-header, still private"\nCLIENT_SECRET=marker-assignment with spaces',
       },
       async () => {
         const provider = createDeepSeekHarnessProvider();
         try {
+          const status = await provider.status!(connectRequest());
           const error = await provider.connect(connectRequest()).then(
             () => { throw new Error("Expected unsupported-version failure"); },
             (cause: unknown) => cause,
           );
           expect(error).toBeInstanceOf(Error);
-          expect((error as Error).message).toContain("Unsupported DeepSeek Harness version");
-          expect((error as Error).message).toContain("[redacted]");
-          expect((error as Error).message).not.toContain("review-secret");
-          expect((error as Error).message).toContain("synthetic diagnostic");
+          for (const message of [(error as Error).message, status.diagnostic]) {
+            expect(message).toContain("Unsupported DeepSeek Harness version");
+            expect(message).toContain("[redacted]");
+            expect(message).toContain("synthetic diagnostic");
+            expect(message).not.toContain("marker-");
+            expect(message).not.toContain("still private");
+            expect(message).not.toContain("with spaces");
+          }
         } finally {
           await provider.dispose();
         }

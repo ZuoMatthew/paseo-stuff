@@ -28,6 +28,7 @@
     "index.server.ts",
     "server/provider.ts",
     "server/dsh-compatibility.ts",
+    "server/diagnostics.ts",
     "server/dsh-home.ts",
     "server/image-attachments.ts",
     "server/image-startup.ts",

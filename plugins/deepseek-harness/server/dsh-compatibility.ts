@@ -21,6 +21,9 @@ import {
   type SystemPromptBase,
 } from "./system-prompt";
 import { resolveDshHome } from "./dsh-home";
+import { redactDiagnostic, redactErrorData } from "./diagnostics";
+
+export { redactDiagnostic } from "./diagnostics";
 
 // Minimum only, like the Paseo requirements range: newer DSH releases are
 // accepted, and ACP behaviour is chosen from the capabilities DSH advertises.
@@ -48,10 +51,6 @@ interface InspectedConfig {
 }
 const REASONING_EFFORT_ID = "reasoning_effort";
 const PROVIDER_DEFAULT_ID = "__dsh_provider_default__";
-const ANSI_ESCAPE_RE = new RegExp(
-  String.fromCharCode(27) + "\\[[0-?]*[ -/]*[@-~]",
-  "g",
-);
 
 export interface ConnectorResource {
   close(reason?: unknown): Promise<void>;
@@ -94,20 +93,9 @@ interface RecordValue {
 
 export function assertSupportedNodeVersion(version = process.versions.node): void {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  if (!match) {
-    throw new Error(
-      "DeepSeek Harness requires Node.js 22.19.0 or newer; the daemon runtime reported " +
-        version,
-    );
-  }
-
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (
-    major < 22 ||
-    (major === 22 && (minor < 19 || (minor === 19 && patch < 0)))
-  ) {
+  const major = Number(match?.[1]);
+  const minor = Number(match?.[2]);
+  if (!match || major < 22 || (major === 22 && minor < 19)) {
     throw new Error(
       "DeepSeek Harness requires Node.js 22.19.0 or newer; the daemon runtime reported " +
         version,
@@ -168,20 +156,6 @@ export function compareSemver(a: Semver, b: Semver): number {
     return x < y ? -1 : 1;
   }
   return 0;
-}
-
-export function redactDiagnostic(value: string): string {
-  return value
-    .replace(ANSI_ESCAPE_RE, "")
-    .replace(
-      // Accept JSON/log key quotes and the common "API key" spelling.
-      // Consume escaped quotes too, rather than leaking the rest of a value.
-      /(["']?(?:api[ _-]?key|authorization|bearer|token|secret|password|cookie)["']?\s*[:=]\s*)(?:Bearer\s+)?(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^\s,;]+)/gi,
-      "$1[redacted]",
-    )
-    .replace(/(Bearer\s+)[^\s]+/gi, "$1[redacted]")
-    .trim()
-    .slice(0, DIAGNOSTIC_LIMIT);
 }
 
 async function fileStamp(path: string) {
@@ -250,8 +224,8 @@ export async function createDshAcpStream(
   assertSupportedNodeVersion();
   assertConnectorOpen(context, "before starting");
 
-  const env = { ...context.launch.env, ...context.env };
   const cwd = context.cwd || process.cwd();
+  const env = launchEnvironment({ ...context.launch.env, ...context.env }, cwd);
   const { command, args } = context.launch;
 
   const probes = await cachedProbes(context.launch, cwd, env);
@@ -310,7 +284,7 @@ export async function createDshAcpStream(
     throw error;
   }
   const stderr = new BoundedCapture(STDERR_CAPTURE_LIMIT);
-  const childOwner = new ChildProcessOwner(child, command, () => stderr.value);
+  const childOwner = new ChildProcessOwner(child, command, () => diagnosticSuffix(stderr.value, env));
   const owner: AcpStreamOwner = {
     onFailure: (listener) => childOwner.onFailure(listener),
     async close(reason) {
@@ -349,19 +323,19 @@ export async function createDshAcpStream(
     if (childOwner.hasExited) {
       throw new Error(
         "DeepSeek Harness ACP exited during startup." +
-          diagnosticSuffix(stderr.value),
+          diagnosticSuffix(stderr.value, env),
       );
     }
     return managed;
-  } catch (error) {
+  } catch {
     const startupError = new Error(
       "DeepSeek Harness ACP failed to start " +
         command +
         "." +
-        diagnosticSuffix(stderr.value),
+        diagnosticSuffix(stderr.value, env),
       );
     await managed.close(startupError).catch(() => undefined);
-    throw new Error(startupError.message, { cause: error });
+    throw startupError;
   }
 }
 
@@ -425,7 +399,9 @@ export function createAcpCompatibilityStream(
     }
     failed = true;
     state = "closed";
-    const normalized = asError(error);
+    const original = asError(error);
+    const message = redactDiagnostic(original.message, replayEnv);
+    const normalized = original.message === message ? original : new Error(message);
     try {
       readableController?.error(normalized);
     } catch {
@@ -566,7 +542,7 @@ export function createAcpCompatibilityStream(
 
       state = "initialized";
       if (hasOwn(message, "error")) {
-        return message;
+        return redactResponseError(message);
       }
       return projectInitializeCapabilities(message);
     }
@@ -580,7 +556,13 @@ export function createAcpCompatibilityStream(
       throw new Error("DeepSeek Harness ACP stream is closed");
     }
 
-    return projectToolOutput(projectThoughtMessageId(projectSessionConfig(message)));
+    return projectToolOutput(projectThoughtMessageId(projectSessionConfig(redactResponseError(message))));
+  }
+
+  function redactResponseError(message: AcpStreamMessage): AcpStreamMessage {
+    if (!("error" in message)) return message;
+    const error = redactErrorData(message.error, replayEnv);
+    return error === message.error ? message : { ...message, error } as AcpStreamMessage;
   }
 
   function trackConfigRequest(message: AcpStreamMessage): AcpStreamMessage {
@@ -1000,8 +982,8 @@ function asError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
 }
 
-function diagnosticSuffix(value: string): string {
-  const diagnostic = redactDiagnostic(value);
+function diagnosticSuffix(value: string, env: Readonly<Record<string, string>>): string {
+  const diagnostic = redactDiagnostic(value, env).trim().slice(0, DIAGNOSTIC_LIMIT);
   return diagnostic ? " Diagnostic: " + diagnostic : "";
 }
 
@@ -1038,14 +1020,13 @@ class ChildProcessOwner implements AcpStreamOwner {
     private readonly command: string,
     private readonly diagnostics: () => string,
   ) {
-    child.once("error", (error) => {
+    child.once("error", () => {
       this.reportFailure(
         new Error(
           "DeepSeek Harness ACP process failed for " +
             command +
             "." +
-            diagnosticSuffix(this.diagnostics()),
-          { cause: error },
+            this.diagnostics(),
         ),
       );
     });
@@ -1057,7 +1038,7 @@ class ChildProcessOwner implements AcpStreamOwner {
             "DeepSeek Harness ACP process exited (" +
               (signal ?? code ?? "unknown") +
               ")." +
-              diagnosticSuffix(this.diagnostics()),
+              this.diagnostics(),
           ),
         );
       }
@@ -1112,8 +1093,9 @@ export async function checkDshStatus(
 ): Promise<ProviderStatus> {
   try {
     assertSupportedNodeVersion();
-    const probes = await cachedProbes(launch, cwd, launch.env);
-    await probeDshVersion(launch, cwd, launch.env, {
+    const env = launchEnvironment(launch.env, cwd);
+    const probes = await cachedProbes(launch, cwd, env);
+    await probeDshVersion(launch, cwd, env, {
       launch,
       cwd,
       env: {},
@@ -1123,6 +1105,11 @@ export async function checkDshStatus(
   } catch (error) {
     return { available: false, diagnostic: asError(error).message };
   }
+}
+
+function launchEnvironment(env: Record<string, string>, cwd: string): Record<string, string> {
+  const userHome = process.platform === "win32" ? env.USERPROFILE : env.HOME;
+  return { ...env, DSH_HOME: resolveDshHome(env.DSH_HOME, cwd, userHome) };
 }
 
 async function probeDshVersion(
@@ -1150,7 +1137,7 @@ async function probeDshVersion(
   const stderr = new BoundedCapture(STDERR_CAPTURE_LIMIT);
   child.stdout?.on("data", (chunk: unknown) => stdout.append(chunk));
   child.stderr?.on("data", (chunk: unknown) => stderr.append(chunk));
-  const owner = new ChildProcessOwner(child, command, () => stderr.value);
+  const owner = new ChildProcessOwner(child, command, () => diagnosticSuffix(stderr.value, env));
 
   try {
     await registerConnectorResource(context, owner, "version probe");
@@ -1164,8 +1151,7 @@ async function probeDshVersion(
         "DeepSeek Harness version probe could not run " +
           command +
           "." +
-          diagnosticSuffix(stderr.value),
-        { cause: result.error },
+          diagnosticSuffix(stderr.value, env),
       );
     }
     if (result.timedOut) {
@@ -1175,7 +1161,7 @@ async function probeDshVersion(
           "ms for " +
           command +
           "." +
-          diagnosticSuffix(stderr.value),
+          diagnosticSuffix(stderr.value, env),
       );
     }
     if (result.code !== 0 || result.signal !== null) {
@@ -1185,11 +1171,12 @@ async function probeDshVersion(
           " with exit " +
           (result.signal ?? result.code ?? "unknown") +
           "." +
-          diagnosticSuffix(stdout.value + "\n" + stderr.value),
+          diagnosticSuffix(stdout.value + "\n" + stderr.value, env),
       );
     }
 
-    const version = extractDshVersion(stdout.value + "\n" + stderr.value);
+    const output = stdout.value + "\n" + stderr.value;
+    const version = extractDshVersion(redactDiagnostic(output, env));
     if (!isSupportedDshVersion(version)) {
       throw new Error(
         "Unsupported DeepSeek Harness version " +
@@ -1197,7 +1184,7 @@ async function probeDshVersion(
           ". This plugin requires DeepSeek Harness " +
           MINIMUM_DSH_VERSION +
           " or newer; upgrade DSH or point agents.providers.deepseek-harness.command at the intended executable." +
-          diagnosticSuffix(stdout.value + "\n" + stderr.value),
+          diagnosticSuffix(output, env),
       );
     }
     if (probes) probes.version = version;

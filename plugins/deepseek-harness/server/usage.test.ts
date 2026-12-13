@@ -91,6 +91,23 @@ describe("DeepSeek usage source", () => {
     await expect(source.discover({ kind: "global" })).resolves.toEqual([]);
   });
 
+  it.each([
+    ["valid", "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-primary\n", "sk-primary"],
+    ["corrupt", "version: 1\nrefs: [ sk-broken\n", "sk-fallback"],
+    ["missing", undefined, "sk-fallback"],
+  ])("resolves a usable credential when the primary store is %s", async (state, primary, key) => {
+    const dshHome = await home("fallback-" + state, {
+      ".env": "DEEPSEEK_API_KEY=sk-fallback\n",
+      ...(primary === undefined ? {} : { ".credentials.yaml": primary }),
+    });
+    const request = respond(200, cny);
+    const source = createDeepSeekUsageSource({ env: { DSH_HOME: dshHome }, fetch: request });
+    const [account] = await source.discover({ kind: "global" });
+    expect(account?.input).toEqual({ dshHome });
+    await expect(source.fetch(account?.input)).resolves.toMatchObject({ status: "available" });
+    expect(calls.at(-1)?.authorization).toBe("Bearer " + key);
+  });
+
   it("reports CNY and USD balances as text", async () => {
     const both = {
       is_available: true,

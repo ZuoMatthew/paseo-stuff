@@ -464,9 +464,27 @@ describe("DeepSeek ACP compatibility stream", () => {
       params: { requestId: "prompt-1", reason: "user" },
     });
     transport.input.enqueue(error);
+    transport.input.enqueue(frame({
+      jsonrpc: "2.0",
+      id: 4,
+      error: {
+        code: -32002,
+        message: "request rejected, SESSION_TOKEN=marker-rpc-token",
+        data: { headers: { custom: "marker-rpc-header" }, reason: "permission denied" },
+      },
+    }));
     transport.input.enqueue(permission);
     transport.input.enqueue(cancel);
     expect(await readMessage(reader)).toBe(error);
+    expect(await readMessage(reader)).toEqual({
+      jsonrpc: "2.0",
+      id: 4,
+      error: {
+        code: -32002,
+        message: "request rejected, SESSION_TOKEN=[redacted]",
+        data: { headers: "[redacted]", reason: "permission denied" },
+      },
+    });
     expect(await readMessage(reader)).toBe(permission);
     expect(await readMessage(reader)).toBe(cancel);
 
@@ -588,6 +606,18 @@ describe("DeepSeek Harness launch guards", () => {
     const diagnostic = redactDiagnostic(input);
     expect(diagnostic).toContain("[redacted]");
     expect(diagnostic).not.toContain("review-secret");
+  });
+
+  it("redacts nested private diagnostic fields and truncated credential values", () => {
+    const input = JSON.stringify({
+      error: "upstream refused the request",
+      headers: { arbitrary: "marker-header", nested: { arbitrary: "marker-nested" } },
+      reason: "account unavailable",
+    }) + '\nSESSION_TOKEN="marker-unclosed';
+    const diagnostic = redactDiagnostic(input);
+    expect(diagnostic).toContain("upstream refused the request");
+    expect(diagnostic).toContain("account unavailable");
+    expect(diagnostic).not.toContain("marker-");
   });
 
   it.each([

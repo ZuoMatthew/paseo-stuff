@@ -73,7 +73,7 @@ export async function buildSessionReplay(
 ): Promise<SessionReplay> {
   const signal = AbortSignal.timeout(MAX_REPLAY_MS);
   try {
-    const home = resolveDshHome(env.DSH_HOME);
+    const home = resolveDshHome(env.DSH_HOME, target.cwd, process.platform === "win32" ? env.USERPROFILE : env.HOME);
     const images: ReplayImage[] = [];
     const frames = await untilDeadline(signal, readReplay(target, home, signal, images));
     if (!frames || signal.aborted) return { frames: [], failure: "limit" };
@@ -85,14 +85,17 @@ export async function buildSessionReplay(
   } catch (error) {
     // Only classified reasons cross the bridge. Never expose paths, transcript
     // contents or raw errors, and never turn a successful resume into a failure.
-    const code = (error as NodeJS.ErrnoException)?.code;
-    const failure = signal.aborted || code === "ERR_BUFFER_TOO_LARGE" ? "limit"
-      : error instanceof ReplayError ? error.reason
-      : code === "ENOENT" ? "missing"
-      : error instanceof SyntaxError || code?.startsWith("ZSTD_") ? "corrupt"
-      : "unavailable";
-    return { frames: [], failure };
+    return { frames: [], failure: signal.aborted ? "limit" : replayFailure(error) };
   }
+}
+
+function replayFailure(error: unknown): ReplayFailureReason {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return error instanceof ReplayError ? error.reason
+    : code === "ERR_BUFFER_TOO_LARGE" ? "limit"
+    : code === "ENOENT" ? "missing"
+    : error instanceof SyntaxError || code?.startsWith("ZSTD_") ? "corrupt"
+    : "unavailable";
 }
 
 async function untilDeadline<T>(signal: AbortSignal, work: Promise<T>): Promise<T | undefined> {
@@ -117,40 +120,29 @@ async function readReplay(
   const root = join(home, "sessions");
   const projects = await opendir(root);
   let count = 0;
-  let unsupported = false;
+  const unverifiedFailures = new Set<ReplayFailureReason>();
   for await (const project of projects) {
     signal.throwIfAborted();
     if (++count > MAX_PROJECTS) throw new ReplayError("limit");
     if (!project.isDirectory()) continue;
     const directory = join(root, project.name, target.sessionId);
-    let names: string[];
+    let candidate: Awaited<ReturnType<typeof readReplayCandidate>>;
     try {
-      names = await readdir(directory);
+      candidate = await readReplayCandidate(directory, signal);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    // A migrated session can retain older generations. Never replay stale v4
-    // data when a newer generation exists beside it.
-    if (names.some((name) => {
-      const match = /^session\.v([1-9]\d*)\.jsonl(?:\.zstd)?$/.exec(name);
-      return match !== null && Number(match[1]) > 4;
-    })) throw new ReplayError("unsupported");
-    if (!names.includes(SESSION_FILE)) {
-      if (names.some((name) => /^session\.v[1-9]\d*\.jsonl(?:\.zstd)?$/.test(name))) {
-        unsupported = true;
-      }
+      signal.throwIfAborted();
+      // A same-ID log with an unreadable header may belong to another project.
+      unverifiedFailures.add(replayFailure(error));
       continue;
     }
-    const compressed = await readBounded(join(directory, SESSION_FILE), signal);
-    const text = await decodeFrames(compressed, signal);
-    const lines = text.split("\n");
+    if (!candidate) continue;
+    const { header, lines, newerGeneration } = candidate;
+    if (header.id !== target.sessionId || !await sameWorkingDirectory(header.cwd, target.cwd)) continue;
+    // A migrated session can retain older generations. Never replay stale v4
+    // data when a newer generation exists beside it.
+    if (newerGeneration || header.version !== 4) throw new ReplayError("unsupported");
     if (lines.pop() !== "") throw new ReplayError("corrupt");
     if (lines.length > MAX_RECORDS) throw new ReplayError("limit");
-    const header = record(JSON.parse(lines[0]));
-    if (header.type !== "session") throw new ReplayError("corrupt");
-    if (header.version !== 4) throw new ReplayError("unsupported");
-    if (header.id !== target.sessionId || !await sameWorkingDirectory(header.cwd, target.cwd)) continue;
     const frames: AcpStreamMessage[] = [];
     let previousSemanticEvent: RecordValue | undefined;
     for (let index = 1; index < lines.length; index++) {
@@ -185,7 +177,26 @@ async function readReplay(
     }
     return frames;
   }
-  throw new ReplayError(unsupported ? "unsupported" : "missing");
+  const failure = (["limit", "corrupt", "unsupported", "unavailable"] as const)
+    .find((reason) => unverifiedFailures.has(reason));
+  throw new ReplayError(failure ?? "missing");
+}
+
+async function readReplayCandidate(directory: string, signal: AbortSignal) {
+  const names = await readdir(directory);
+  const versions = names.flatMap((name) => {
+    const match = /^session\.v([1-9]\d*)\.jsonl(?:\.zstd)?$/.exec(name);
+    return match ? [Number(match[1])] : [];
+  });
+  if (!names.includes(SESSION_FILE)) {
+    if (versions.length > 0) throw new ReplayError("unsupported");
+    return undefined;
+  }
+  const compressed = await readBounded(join(directory, SESSION_FILE), signal);
+  const lines = (await decodeFrames(compressed, signal)).split("\n");
+  const header = record(JSON.parse(lines[0]));
+  if (header.type !== "session") throw new ReplayError("corrupt");
+  return { header, lines, newerGeneration: versions.some((version) => version > 4) };
 }
 
 async function sameWorkingDirectory(saved: unknown, current: string): Promise<boolean> {
@@ -435,7 +446,7 @@ function imageUpdates(
 
 async function restoreImages(images: ReplayImage[], home: string, signal: AbortSignal): Promise<void> {
   const pinned = new Set<string>();
-  const directories: ImageReplayDirectories = {};
+  const directories: ImageReplayDirectories = { previews: new Map() };
   for (const { attachment, update } of images) {
     if (signal.aborted) return;
     const path = await materializeDshImage(attachment, home, signal, pinned, directories);
