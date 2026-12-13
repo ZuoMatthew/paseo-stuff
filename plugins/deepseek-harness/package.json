@@ -32,6 +32,7 @@
     "server/image-attachments.ts",
     "server/image-startup.ts",
     "server/session-replay.ts",
+    "server/system-prompt.ts",
     "server/usage.ts",
     "README.md",
     "LICENSE",

@@ -49,14 +49,27 @@ export function imageStartupRepair(source: string): string | undefined {
   }
 }
 
-/** A process-local overlay, removed with its ACP stream. */
-export async function createImageStartupPatch(content: string): Promise<{
+export interface StartupPatch {
   path: string;
   close(): Promise<void>;
-}> {
-  const directory = await mkdtemp(join(tmpdir(), "paseo-dsh-image-"));
+}
+
+/** A process-local overlay, removed with its ACP stream. */
+export function createImageStartupPatch(content: string): Promise<StartupPatch> {
+  return createStartupPatch(content, "image");
+}
+
+/** A private (0600) temporary patch file for one DSH process, removed with its ACP stream. */
+export async function createStartupPatch(content: string, label: string): Promise<StartupPatch> {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-dsh-" + label + "-"));
   const path = join(directory, "acp.patch.yml");
-  const close = () => rm(directory, { recursive: true, force: true });
+  let removing: Promise<void> | undefined;
+  const close = () => removing ??= rm(directory, {
+    recursive: true, force: true, maxRetries: 2, retryDelay: 50,
+  }).catch((error: unknown) => {
+    removing = undefined;
+    throw error;
+  });
   try {
     await writeFile(path, content, { mode: 0o600 });
     return { path, close };

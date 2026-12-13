@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Apply Paseo's system prompt to new and resumed DSH sessions. The connector
+  appends it to the global `personaSuffix` using a private startup patch and
+  preserves the composed row's other settings. An unreadable config or
+  incompatible row stops the session from opening. Custom profiles with scoped
+  or complete prompt overrides can replace the global suffix at runtime.
+  Each `{{` receives a zero-width space to avoid DSH template expansion.
+
 ## 0.1.0-beta.23 — 2026-11-30
 
 - Fix the reasoning picker on Paseo 0.18.1 by discovering the effort choices

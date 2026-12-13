@@ -34,6 +34,8 @@ export interface ManagedDeepSeekHarnessProvider extends ProviderRegistration {
 interface InputContext {
   cwd: string;
   env: Readonly<Record<string, string>>;
+  /** Paseo's system prompt for a session.open; DSH receives it as its persona suffix. */
+  systemPrompt?: string;
 }
 
 interface ConnectionScope extends InputContext {
@@ -82,6 +84,7 @@ export function createDeepSeekHarnessProvider(
         resources: scope.resources,
         isClosed: () => scope.closed,
         onReplayFailure: scope.onReplayFailure,
+        systemPrompt: scope.systemPrompt,
       };
       return createDshAcpStream(context);
     },
@@ -397,6 +400,7 @@ function contextForInput(input: ProviderInput): InputContext {
     return {
       cwd: input.config.cwd,
       env: { ...input.config.env },
+      ...(input.config.systemPrompt ? { systemPrompt: input.config.systemPrompt } : {}),
     };
   }
   if (input.type === "catalog" || input.type === "sessions") {
