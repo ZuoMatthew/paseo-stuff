@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.24 — 2026-12-13
 
 - Apply Paseo's system prompt to new and resumed DSH sessions. The connector
   appends it to the global `personaSuffix` using a private startup patch and
@@ -8,6 +8,16 @@
   incompatible row stops the session from opening. Custom profiles with scoped
   or complete prompt overrides can replace the global suffix at runtime.
   Each `{{` receives a zero-width space to avoid DSH template expansion.
+- Fix replay of v4 conversation history when informational events appear
+  between a compaction marker and its replacement. Recognize equivalent
+  workspace paths and give image previews a separate time budget so text can
+  still be recovered. [#78](https://github.com/geoqiao/paseo-stuff/pull/78)
+  [#79](https://github.com/geoqiao/paseo-stuff/pull/79)
+- Reuse short-lived startup probes for unchanged standard ACP launches and
+  batch image-cache reads. Preserve the provider-default reasoning choice
+  when DSH acknowledges a setting without returning updated options. Add
+  generated regression cases for version ordering, reasoning IDs and replay.
+  [#79](https://github.com/geoqiao/paseo-stuff/pull/79)
 
 ## 0.1.0-beta.23 — 2026-11-30
 

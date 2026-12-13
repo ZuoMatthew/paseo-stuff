@@ -52,9 +52,9 @@ the model offers it.
 ## Install prerequisites
 
 Install a verified official DSH version **on the daemon machine**, then check
-that the daemon can find the executable on its PATH. The npm `latest` and `next`
-dist-tags both resolve to `0.2.2-rc.5`. Its no-inference ACP and
-production-provider checks pass. Use Node.js **24.9.0 or newer** to install and
+that the daemon can find the executable on its PATH. The npm `latest` tag
+resolves to the verified `0.2.2-rc.5`. The `next` tag resolves to `0.3.0-rc.1`,
+which has not been verified with this plugin. Use Node.js **24.9.0 or newer** to install and
 run that CLI, including the executable selected by the daemon's `PATH` or
 provider command override:
 
@@ -281,7 +281,7 @@ npm package. The `paseo-plugin.json` in the Git source retains those build steps
 To install the pinned Git prerelease instead, run:
 
 ~~~sh
-paseo plugin add git:geoqiao/paseo-stuff:plugins/deepseek-harness --ref deepseek-harness-v0.1.0-beta.23 --host <your-host>
+paseo plugin add git:geoqiao/paseo-stuff:plugins/deepseek-harness --ref deepseek-harness-v0.1.0-beta.24 --host <your-host>
 paseo plugin ls --host <your-host>
 ~~~
 
@@ -299,9 +299,10 @@ The source manifest requires `>=0.11.0`, the first release whose SDK supplies
 the resolved launch, the process helpers, provider `status()` and usage
 sources. Under Paseo's requirements contract, a minimum-only range admits
 0.11.0 and every later release, including prereleases and future breaking
-releases; it is not a promise that untested versions work. For beta.23,
-typecheck, lint and all 283 tests pass with the pinned 0.11.4 SDK and the
-no-save 0.16.2 and 0.18.1 SDKs.
+releases. For beta.24, typecheck, lint and all 323 tests pass with the pinned
+0.11.4 SDK and the no-save 0.16.2 SDK. The packaged plugin passes new-session
+and reload checks with system instructions on an isolated macOS Paseo 0.16.2
+daemon and official DSH 0.2.2-rc.5, using a loopback model stub.
 The production provider factory also passes no-inference checks against official
 DSH 0.2.2-rc.5 on Node 24.18.0 with SDK 0.16.2, including persistence reopen in a
 fresh process after an official batched append of synthetic text and Team-mode records. Real model turns ran on macOS daemons 0.11.4, 0.12.0-beta.2,
