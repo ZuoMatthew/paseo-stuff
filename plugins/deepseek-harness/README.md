@@ -343,6 +343,10 @@ should report `Status: Ready` and the model count DSH advertises. Models supplie
 by an asynchronously registered provider only appear while that provider's
 sign-in is present.
 
+For a hand-off to another agent, [docs/install-from-fork.md](docs/install-from-fork.md)
+is the same procedure as a runbook: preconditions, gates, failure modes and
+rollback, with the commands to run and the ones not to run.
+
 Select **DeepSeek Harness** when creating an agent in Paseo. Model and thinking
 choices come from the installed DSH profile. Plugins and DSH tools are trusted,
 unsandboxed code; file permissions do not hide credentials from tools running
