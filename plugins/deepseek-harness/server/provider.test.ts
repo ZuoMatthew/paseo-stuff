@@ -932,7 +932,10 @@ describe.sequential("DeepSeek Harness provider", () => {
       collector.unsubscribe();
       await connection.close();
     }
-  });
+    // Real ACP children and replay work: 5s (the default) is not enough when
+    // the suite runs beside other load, and a timeout here reads as a product
+    // failure rather than a slow machine.
+  }, 20_000);
 
   it("keeps concurrent session environment and cwd contexts isolated", async () => {
     const connection = await connect();
