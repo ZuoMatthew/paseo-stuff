@@ -281,7 +281,8 @@ paseo plugin ls --host <your-host>
 Paseo installs this package's runtime dependencies. The package omits the Git
 source build because that build runs `npm ci` and `npm run check`, which require
 the lockfile, tests and development dependencies; those are not included in the
-npm package. The `paseo-plugin.json` in the Git source retains those build steps.
+npm package. The `paseo-plugin.json` in the upstream Git source retains those
+build steps; the fork below narrows them, and says why.
 
 To install the pinned Git prerelease instead, run:
 
@@ -294,6 +295,52 @@ Paseo 0.11 reads a bare `owner/name` source as a registry ID, so the `git:`
 prefix is required. If the registry install fails with "npm artifact changed
 since review", the daemon's npm uses a registry mirror; see
 [the fix](https://github.com/geoqiao/paseo-stuff#if-a-registry-install-fails-with-npm-artifact-changed-since-review).
+
+### Installing from this fork
+
+The fork at
+[`ZuoMatthew/paseo-stuff`](https://github.com/ZuoMatthew/paseo-stuff/tree/main/plugins/deepseek-harness)
+carries fixes that are not in the published releases yet. Install it as a
+managed Git installation so the daemon keeps its own checkout: the working copy
+you edit is then never the code that runs, and moving or deleting it cannot
+break the plugin.
+
+~~~sh
+# Only when a different source (registry, npm or a directory path) is installed.
+paseo plugin remove deepseek-harness --host <your-host>
+
+paseo plugin add git:ZuoMatthew/paseo-stuff:plugins/deepseek-harness --ref main --host <your-host>
+paseo plugin ls deepseek-harness --host <your-host>
+~~~
+
+Omit `--host` to target the local daemon. The `git:` prefix is required for the
+same reason as above: a bare `owner/name` is read as a registry ID.
+
+The installation reports `kind: git` and pins the commit it installed, under
+`<paseo-home>/plugins/deepseek-harness/<uuid>/checkout/`. It does not follow
+`main` by itself; after pushing to the fork, pull the new commit with:
+
+~~~sh
+paseo plugin update deepseek-harness --host <your-host>
+~~~
+
+What this fork changes relative to the published package:
+
+- Catalog discovery keeps a bounded window for `session/new` responses so that
+  providers registering asynchronously after the session opens — for example a
+  WorkBuddy bridge reading the desktop sign-in — still reach Paseo's model
+  picker. Real agent sessions are not delayed.
+- ACP initialization allows 30 seconds instead of Paseo's 10-second default,
+  because a cold DSH launch was measured at 4.7–9.9 seconds.
+- Its `paseo-plugin.json` narrows `build` to `npm ci` plus `npm run typecheck`.
+  The full suite already gates CI, and requiring it again during installation
+  made an install fail whenever a timing-sensitive test ran slowly. Do not
+  carry this narrowing into an upstream pull request.
+
+After installing, `paseo provider diagnostic deepseek-harness --host <your-host>`
+should report `Status: Ready` and the model count DSH advertises. Models supplied
+by an asynchronously registered provider only appear while that provider's
+sign-in is present.
 
 Select **DeepSeek Harness** when creating an agent in Paseo. Model and thinking
 choices come from the installed DSH profile. Plugins and DSH tools are trusted,
@@ -327,8 +374,9 @@ enable/disable rules; an existing disabled installation should remain
 disabled unless the user explicitly enables it.
 
 For local development, run the checks below and install this plugin directory
-by its absolute path. Existing Git installations do not switch sources or pinned
-tags automatically.
+by its absolute path. That directory is then the code the daemon runs, so it
+breaks if the checkout moves; use the managed Git install above for daily use.
+Existing Git installations do not switch sources or pinned tags automatically.
 
 ## Development and test entry point
 
