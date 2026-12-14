@@ -318,10 +318,11 @@ same reason as above: a bare `owner/name` is read as a registry ID.
 
 The installation reports `kind: git` and pins the commit it installed, under
 `<paseo-home>/plugins/deepseek-harness/<uuid>/checkout/`. It does not follow
-`main` by itself; after pushing to the fork, pull the new commit with:
+`main` by itself; after pushing to the fork, pull the new commit with (the CLI
+asks for confirmation, so a non-interactive shell needs `--yes`):
 
 ~~~sh
-paseo plugin update deepseek-harness --host <your-host>
+paseo plugin update deepseek-harness --yes --host <your-host>
 ~~~
 
 What this fork changes relative to the published package:
