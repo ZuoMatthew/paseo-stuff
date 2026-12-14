@@ -1,5 +1,21 @@
 # Verification and limits
 
+## Tool presentation and always-allow (2026-12-14)
+
+- On Windows with Node 24.22.1 and the pinned Paseo 0.11.4 SDK, `tsc --noEmit`,
+  `oxlint` and all 370 tests pass (10 files). New regressions cover the
+  title/kind projection for `bash`/`pwsh`, `edit`/`write`/`apply_patch`,
+  `read`, `grep`/`glob` and `web_fetch`/`web_search`, the permission-request
+  enrichment, the bounded snapshot table, the always-allow option and its
+  translation to `allow-once`.
+- A private script replayed 400 real `tool/call` events from 143 local DSH 0.3.0
+  sessions through the projection: 377 received a command, file, pattern or URL
+  title; the remaining 23 are tools such as `todo_write` and `job_output` that
+  keep the bare name.
+- No live Paseo UI turn was run for either change, so the rendered card and the
+  three-button prompt are unverified on this host. DSH 0.3.0-rc.1, Paseo 0.21.2
+  and the Windows desktop picker remain outside the recorded matrix.
+
 ## System prompts on new and resumed sessions (2026-12-13)
 
 - On macOS with Node 24.18.0, typecheck, lint and 323 tests pass with Paseo

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Offer **Always allow** on the DSH approval prompt, on by default. DSH defines
+  only `allow_once` and `reject_once`; the plugin adds the choice, answers DSH
+  with its own approval and stops asking for the same command, file, pattern or
+  URL until the session ends. Grants never reach DSH's approval policy and
+  `DSH_DISABLE_ALLOW_ALWAYS=1` restores the two original choices.
+- Present tool calls by their command, file, pattern or URL instead of the bare
+  tool name, and name the permission prompt after the call it asks about. DSH
+  sends every call as `title: <tool name>` with `kind: "other"` and asks with the
+  tool-call ID alone, so Paseo rendered raw JSON and a generic "Tool" prompt.
+  Permission options, decisions and every other frame are unchanged; unknown
+  tools and unparsed arguments pass through, and `allow_always` still needs DSH.
 - Include asynchronous model configuration updates received within the bounded
   catalog discovery window; do not delay real session opens. Allow 30 seconds
   for ACP initialization and preserve buffered frames and replay processing.

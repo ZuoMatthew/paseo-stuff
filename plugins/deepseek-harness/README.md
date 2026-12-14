@@ -48,6 +48,15 @@ the model offers it.
 - Keeps complete raw tool output. The adapter maps an ACP tool update whose
   output is represented by typed content blocks, but has no rawOutput, to
   rawOutput: { content: ... } without flattening or truncating it.
+- Names each tool call by its command, file, pattern or URL, and names the
+  approval prompt after the call it asks about. DSH's bridge sends the bare tool
+  name with `kind: "other"` and asks with the tool-call ID alone, which renders
+  as raw JSON and a generic "Tool" prompt.
+- Adds an **Always allow** choice to that prompt, on by default. It covers the
+  same command, file, pattern or URL for the rest of the session and then
+  answers DSH directly, so a repeated operation stops asking. Grants never reach
+  DSH's approval policy, a new session asks again, and
+  `DSH_DISABLE_ALLOW_ALWAYS=1` restores DSH's two choices.
 
 ## Install prerequisites
 
@@ -157,8 +166,11 @@ shim would show the reasoning again inside the answer. The plugin appends
 as [deepseek-harness#8235](https://github.com/deepseek-ai/deepseek-harness/discussions/8235),
 and the shim will be removed once DSH sends distinct IDs.
 
-The plugin has no local persistence layer, no daemon-side DSH session mirror,
-no custom persona or provider preset, and no permission-policy override.
+The plugin has no local persistence layer, no daemon-side DSH session mirror and
+no custom persona or provider preset. Its only permission policy is the
+session-scoped **Always allow** choice described above: it covers the same
+command, file, pattern or URL until the session ends, is never written to DSH's
+approval policy, and is disabled with `DSH_DISABLE_ALLOW_ALWAYS=1`.
 Activity or another Paseo client may choose how to preview a complete tool
 result; this provider does not truncate it.
 

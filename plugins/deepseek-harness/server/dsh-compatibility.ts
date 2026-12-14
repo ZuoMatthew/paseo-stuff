@@ -21,6 +21,8 @@ import {
   type SystemPromptBase,
 } from "./system-prompt";
 import { resolveDshHome } from "./dsh-home";
+import { createToolPresentation } from "./tool-presentation";
+import { createPermissionPolicy } from "./permissions";
 import { redactDiagnostic, redactErrorData } from "./diagnostics";
 
 export { redactDiagnostic } from "./diagnostics";
@@ -79,6 +81,11 @@ export interface AcpCompatibilityOptions {
    * disables merging, as required for real sessions.
    */
   configMergeLimitMs?: number;
+  /**
+   * Offer the session-scoped "always allow" choice. On by default; the daemon
+   * disables it with `DSH_DISABLE_ALLOW_ALWAYS=1`.
+   */
+  allowAlways?: boolean;
 }
 
 export interface ConnectorResource {
@@ -343,9 +350,10 @@ export async function createDshAcpStream(
     if (resource) {
       context.resources.delete(resource);
     }
-  }, env, context.onReplayFailure, context.catalogProbe ? {
-    configMergeLimitMs: DEFAULT_CONFIG_MERGE_LIMIT_MS,
-  } : {});
+  }, env, context.onReplayFailure, {
+    ...(context.catalogProbe ? { configMergeLimitMs: DEFAULT_CONFIG_MERGE_LIMIT_MS } : {}),
+    allowAlways: env.DSH_DISABLE_ALLOW_ALWAYS !== "1",
+  });
   resource = {
     close: (reason) => managed.close(reason),
   };
@@ -383,6 +391,8 @@ export function createAcpCompatibilityStream(
   const mergeLimitMs = options.configMergeLimitMs ?? 0;
   const reader = source.readable.getReader();
   const writer = source.writable.getWriter();
+  const presentation = createToolPresentation();
+  const permissions = createPermissionPolicy({ enabled: options.allowAlways ?? true });
 
   let state: ProtocolState = "awaiting-initialize";
   let persistenceMode: PersistenceMode = "none";
@@ -593,6 +603,8 @@ export function createAcpCompatibilityStream(
     pendingLoads.clear();
     pendingConfigRequests.clear();
     providerDefaultIds.clear();
+    presentation.reset();
+    permissions.reset();
     mergeBuffer.length = 0;
     // Release any wait that would otherwise outlive the stream.
     notifyInbox();
@@ -637,11 +649,15 @@ export function createAcpCompatibilityStream(
    * from the pump, out of `mergeBuffer`, or was held back while a session-open
    * response was being merged — so a buffered frame can never skip the
    * `pendingLoads` replay handling that a direct one receives.
+   *
+   * Returns whether the consumer received a frame. A permission the policy
+   * answers itself is consumed here and produces none, so `pull` keeps reading
+   * instead of waiting for a re-schedule it may not get.
    */
   const deliver = async (
     controller: ReadableStreamDefaultController<AcpStreamMessage>,
     raw: AcpStreamMessage,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const message = assertAcpStreamMessage(raw as AnyMessage);
     if (isResponseFrame(message)) {
       const load = pendingLoads.get(message.id);
@@ -649,14 +665,22 @@ export function createAcpCompatibilityStream(
       if (load && replayEnv && !hasOwn(message, "error")) {
         // Paseo must receive history before the translated load resolves.
         const replay = await buildSessionReplay(load, replayEnv);
-        if (state === "closed") return;
+        if (state === "closed") return false;
         for (const frame of replay.frames) controller.enqueue(transformInbound(frame));
         if (replay.failure) onReplayFailure?.(replay.failure);
       }
     }
     const merged = await holdSessionOpenForConfig(message);
-    if (state === "closed") return;
-    controller.enqueue(transformInbound(merged));
+    if (state === "closed") return false;
+    const decision = permissions.intercept(transformInbound(merged));
+    if ("answer" in decision) {
+      // This session already grants the same operation, so DSH gets its own
+      // approval without the client asking again.
+      await writer.write(decision.answer);
+      return false;
+    }
+    controller.enqueue(decision.forward);
+    return true;
   };
 
   const readable = new ReadableStream<AcpStreamMessage>({
@@ -665,15 +689,17 @@ export function createAcpCompatibilityStream(
     },
     async pull(controller) {
       try {
-        const next = mergeBuffer.shift() ?? (await readNext());
-        if (next === undefined) {
-          await close(new Error("DeepSeek Harness ACP stdio reached EOF"));
-          if (!failed) {
-            controller.close();
+        while (state !== "closed") {
+          const next = mergeBuffer.shift() ?? (await readNext());
+          if (next === undefined) {
+            await close(new Error("DeepSeek Harness ACP stdio reached EOF"));
+            if (!failed) {
+              controller.close();
+            }
+            return;
           }
-          return;
+          if (await deliver(controller, next)) return;
         }
-        await deliver(controller, next);
       } catch (error) {
         fail(error);
       }
@@ -738,7 +764,7 @@ export function createAcpCompatibilityStream(
     }
 
     if (messageRecord.method !== "session/load") {
-      return trackConfigRequest(message);
+      return permissions.resolve(trackConfigRequest(message));
     }
 
     if (persistenceMode === "native-load") {
@@ -792,7 +818,9 @@ export function createAcpCompatibilityStream(
       throw new Error("DeepSeek Harness ACP stream is closed");
     }
 
-    return projectToolOutput(projectThoughtMessageId(projectSessionConfig(redactResponseError(message))));
+    return presentation.project(
+      projectToolOutput(projectThoughtMessageId(projectSessionConfig(redactResponseError(message)))),
+    );
   }
 
   function redactResponseError(message: AcpStreamMessage): AcpStreamMessage {

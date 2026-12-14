@@ -156,3 +156,49 @@ Typecheck, lint and all 251 regression tests pass with the published 0.16.0 SDK.
 Minimum requirements and the 0.11.4 development pins are unchanged. The official
 DSH rc.3 process and persistence checks above used SDK 0.15.4; no new model turn
 or live UI check was performed for 0.16.0.
+
+## Tool and permission presentation (2026-12-14)
+
+DSH's ACP bridge reports every call as `title: <tool name>` with `kind: "other"`,
+and asks for permission with `toolCall: { toolCallId }` only and two options
+(`allow_once`, `reject_once`). ACP clients render a tool card and the approval
+prompt from those fields, so the call read as `pwsh` with raw JSON beneath it and
+the prompt fell back to "Tool" plus the same JSON.
+
+The compatibility stream now names each call from its own arguments: `execute`
+with the first command line for `bash`/`pwsh`, `edit` with the file for
+`edit`/`write`/`apply_patch` (the envelope's first `*** Update File:`), `read`
+with the path, `search` with the pattern for `grep`/`glob`, and `fetch` with the
+URL or first query. Titles are one collapsed line of at most 160 characters.
+`locations` is filled only when the peer sent none. The last 256 calls are
+remembered so `session/request_permission` can carry the same `title`, `kind` and
+`rawInput`, which is what the prompt displays.
+
+Everything else stays DSH's: `status`, `content`, the existing `rawOutput`
+projection, permission `options` and every decision. Unknown tools, malformed
+arguments and an empty command pass through unchanged, and a peer that already
+sends `title`/`kind` keeps its own values. `allow_always` and command-scoped
+grants remain unavailable because DSH only defines the two option kinds above;
+the projection never invents an option id. Timelines stored before this change
+keep their old rows.
+
+## Always allow (2026-12-14)
+
+DSH defines only `allow_once` and `reject_once`, so the client cannot grant an
+operation for the rest of a session. The compatibility stream adds a third
+option, `paseo-allow-always` (`kind: allow_always`, named **Always allow**), to
+the request Paseo renders. When the client selects it, the stream answers DSH
+with `allow-once` — the only approval DSH knows — and remembers the operation.
+
+The remembered scope is the operation named by the enriched tool call: the same
+command line, `file_path`, `pattern` or `url`, keyed with its `kind`. A different
+command, file or URL asks again, and a call with none of those fields asks every
+time because it cannot be named safely. Grants live in the ACP stream (one
+session): a new or resumed session starts empty, and nothing is written to DSH's
+`approval/policy`. A peer that already offers `allow_always` keeps its own
+options and is never answered for. Set `DSH_DISABLE_ALLOW_ALWAYS=1` in the daemon
+or session environment to pass DSH's two choices through unchanged.
+
+This is a client-side projection only: DSH still records the operation as
+approved once, so its own approval counters and telemetry cannot distinguish a
+repeated grant from a fresh one.
