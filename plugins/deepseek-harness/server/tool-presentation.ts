@@ -30,6 +30,7 @@ interface Snapshot {
   title: unknown;
   kind: unknown;
   rawInput: unknown;
+  name?: string;
 }
 
 interface CallDescription {
@@ -41,6 +42,8 @@ interface CallDescription {
 export interface ToolPresentation {
   /** Presents a `tool_call` update and remembers it; every other frame passes through. */
   project(message: AcpStreamMessage): AcpStreamMessage;
+  /** The tool that made a remembered call, e.g. `pwsh`; used to scope a tool-wide grant. */
+  toolName(toolCallId: string): string | undefined;
   /** Drops the remembered calls when the stream is gone. */
   reset(): void;
 }
@@ -68,6 +71,7 @@ export function createToolPresentation(): ToolPresentation {
       title: description?.title ?? update.title,
       kind: description?.kind ?? update.kind,
       rawInput: update.rawInput,
+      ...(name === undefined ? {} : { name }),
     });
     if (description === undefined) return message;
 
@@ -122,6 +126,9 @@ export function createToolPresentation(): ToolPresentation {
   return {
     project(message) {
       return presentPermission(presentCall(message));
+    },
+    toolName(toolCallId) {
+      return snapshots.get(toolCallId)?.name;
     },
     reset() {
       snapshots.clear();

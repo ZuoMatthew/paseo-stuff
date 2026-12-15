@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AcpStreamMessage } from "@getpaseo/plugin/server/acp";
-import { ALWAYS_ALLOW_OPTION_ID, createPermissionPolicy } from "./permissions";
+import {
+  ALWAYS_ALLOW_OPTION_ID,
+  ALWAYS_ALLOW_TOOL_OPTION_ID,
+  createPermissionPolicy,
+} from "./permissions";
 
 function frame(value: unknown): AcpStreamMessage {
   return value as AcpStreamMessage;
@@ -50,6 +54,57 @@ describe("permission policy", () => {
       { optionId: ALWAYS_ALLOW_OPTION_ID, name: "Always allow", kind: "allow_always" },
       { optionId: "reject-once", name: "Reject", kind: "reject_once" },
     ]);
+  });
+
+  it("offers a tool-wide grant named after the tool", () => {
+    const policy = createPermissionPolicy({ toolName: () => "pwsh" });
+    const decision = policy.intercept(request(1, shellCall));
+
+    expect("forward" in decision).toBe(true);
+    if (!("forward" in decision)) return;
+    expect(options(decision.forward)).toEqual([
+      { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+      { optionId: ALWAYS_ALLOW_OPTION_ID, name: "Always allow", kind: "allow_always" },
+      {
+        optionId: ALWAYS_ALLOW_TOOL_OPTION_ID,
+        name: "Always allow pwsh for this session",
+        kind: "allow_always",
+      },
+      { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+    ]);
+  });
+
+  it("answers a different command once the client grants the tool", () => {
+    const policy = createPermissionPolicy({ toolName: () => "pwsh" });
+    policy.intercept(request(1, shellCall));
+    policy.resolve(reply(1, ALWAYS_ALLOW_TOOL_OPTION_ID));
+
+    expect(
+      policy.intercept(
+        request(2, { ...shellCall, rawInput: { command: "npm run build" } }),
+      ),
+    ).toMatchObject({
+      answer: { id: 2, result: { outcome: { outcome: "selected", optionId: "allow-once" } } },
+    });
+  });
+
+  it("keeps a tool-wide grant to that tool", () => {
+    const names: Record<string, string> = { "call-1": "pwsh", "call-2": "apply_patch" };
+    const policy = createPermissionPolicy({ toolName: (id) => names[id] });
+    policy.intercept(request(1, shellCall));
+    policy.resolve(reply(1, ALWAYS_ALLOW_TOOL_OPTION_ID));
+
+    expect(
+      "forward" in
+        policy.intercept(
+          request(2, {
+            toolCallId: "call-2",
+            title: "a.ts",
+            kind: "edit",
+            rawInput: { file_path: "a.ts" },
+          }),
+        ),
+    ).toBe(true);
   });
 
   it("answers the same operation without asking again", () => {

@@ -177,27 +177,30 @@ remembered so `session/request_permission` can carry the same `title`, `kind` an
 Everything else stays DSH's: `status`, `content`, the existing `rawOutput`
 projection, permission `options` and every decision. Unknown tools, malformed
 arguments and an empty command pass through unchanged, and a peer that already
-sends `title`/`kind` keeps its own values. `allow_always` and command-scoped
-grants remain unavailable because DSH only defines the two option kinds above;
-the projection never invents an option id. Timelines stored before this change
-keep their old rows.
+sends `title`/`kind` keeps its own values. The separate Always allow projection
+below adds two `allow_always` choices; it never changes DSH's own option ids or
+decisions. Timelines stored before this change keep their old rows.
 
 ## Always allow (2026-12-14)
 
 DSH defines only `allow_once` and `reject_once`, so the client cannot grant an
-operation for the rest of a session. The compatibility stream adds a third
-option, `paseo-allow-always` (`kind: allow_always`, named **Always allow**), to
-the request Paseo renders. When the client selects it, the stream answers DSH
-with `allow-once` — the only approval DSH knows — and remembers the operation.
+operation for the rest of a session. The compatibility stream adds two options
+to the request Paseo renders: `paseo-allow-always` (named **Always allow**) and
+`paseo-allow-tool` (named **Always allow <tool> for this session**), both with
+`kind: allow_always`. When the client selects either, the stream answers DSH with
+`allow-once` — the only approval DSH knows — and remembers that scope.
 
-The remembered scope is the operation named by the enriched tool call: the same
-command line, `file_path`, `pattern` or `url`, keyed with its `kind`. A different
-command, file or URL asks again, and a call with none of those fields asks every
-time because it cannot be named safely. Grants live in the ACP stream (one
-session): a new or resumed session starts empty, and nothing is written to DSH's
-`approval/policy`. A peer that already offers `allow_always` keeps its own
-options and is never answered for. Set `DSH_DISABLE_ALLOW_ALWAYS=1` in the daemon
-or session environment to pass DSH's two choices through unchanged.
+The first scope is the operation named by the enriched tool call: the same
+command line, `file_path`, `pattern` or `url`, keyed with its `kind`. The second
+scope is the tool that made the call (e.g. `pwsh`), so any later command from that
+tool is answered without a prompt. A different operation still asks under the
+first grant, and a different tool still asks under the second. A call with none of
+those operation fields asks every time because it cannot be named safely. Grants
+live in the ACP stream (one session): a new or resumed session starts empty, and
+nothing is written to DSH's `approval/policy`. A peer that already offers
+`allow_always` keeps its own options and is never answered for. Set
+`DSH_DISABLE_ALLOW_ALWAYS=1` in the daemon or session environment to pass DSH's
+two choices through unchanged.
 
 This is a client-side projection only: DSH still records the operation as
 approved once, so its own approval counters and telemetry cannot distinguish a

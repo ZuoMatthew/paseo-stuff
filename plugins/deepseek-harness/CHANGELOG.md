@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-- Offer **Always allow** on the DSH approval prompt, on by default. DSH defines
-  only `allow_once` and `reject_once`; the plugin adds the choice, answers DSH
-  with its own approval and stops asking for the same command, file, pattern or
-  URL until the session ends. Grants never reach DSH's approval policy and
-  `DSH_DISABLE_ALLOW_ALWAYS=1` restores the two original choices.
+- Offer two **Always allow** choices on the DSH approval prompt, on by default:
+  one stops asking for the same command, file, pattern or URL until the session
+  ends, the other for every call from that tool ("Always allow pwsh for this
+  session"). DSH defines only `allow_once` and `reject_once`; the plugin adds the
+  choices and answers DSH with its own approval. Grants never reach DSH's
+  approval policy and `DSH_DISABLE_ALLOW_ALWAYS=1` restores the two original
+  choices.
 - Present tool calls by their command, file, pattern or URL instead of the bare
   tool name, and name the permission prompt after the call it asks about. DSH
   sends every call as `title: <tool name>` with `kind: "other"` and asks with the

@@ -392,7 +392,10 @@ export function createAcpCompatibilityStream(
   const reader = source.readable.getReader();
   const writer = source.writable.getWriter();
   const presentation = createToolPresentation();
-  const permissions = createPermissionPolicy({ enabled: options.allowAlways ?? true });
+  const permissions = createPermissionPolicy({
+    enabled: options.allowAlways ?? true,
+    toolName: (toolCallId) => presentation.toolName(toolCallId),
+  });
 
   let state: ProtocolState = "awaiting-initialize";
   let persistenceMode: PersistenceMode = "none";

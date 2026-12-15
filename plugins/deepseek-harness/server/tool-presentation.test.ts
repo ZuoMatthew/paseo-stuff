@@ -58,6 +58,17 @@ describe("tool call presentation", () => {
     expect(update(presented).locations).toBeUndefined();
   });
 
+  it("remembers which tool made a call and forgets it on reset", () => {
+    const presentation = createToolPresentation();
+    presentation.project(toolCall("c1", "pwsh", { command: "npm test" }));
+
+    expect(presentation.toolName("c1")).toBe("pwsh");
+    expect(presentation.toolName("missing")).toBeUndefined();
+
+    presentation.reset();
+    expect(presentation.toolName("c1")).toBeUndefined();
+  });
+
   it("names an edit call by its file and reports that file as a location", () => {
     const presentation = createToolPresentation();
     const presented = presentation.project(

@@ -539,6 +539,11 @@ describe("DeepSeek ACP compatibility stream", () => {
           options: [
             { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
             { optionId: "paseo-allow-always", name: "Always allow", kind: "allow_always" },
+            {
+              optionId: "paseo-allow-tool",
+              name: "Always allow pwsh for this session",
+              kind: "allow_always",
+            },
           ],
         },
       });
@@ -586,6 +591,11 @@ describe("DeepSeek ACP compatibility stream", () => {
           options: [
             { optionId: "allow-once", kind: "allow_once" },
             { optionId: "paseo-allow-always", kind: "allow_always" },
+            {
+              optionId: "paseo-allow-tool",
+              name: "Always allow pwsh for this session",
+              kind: "allow_always",
+            },
           ],
         },
       });
@@ -610,6 +620,82 @@ describe("DeepSeek ACP compatibility stream", () => {
       }));
       // The consumed request produced no client frame; the next update settles the read.
       transport.input.enqueue(call("call-3"));
+      expect((await stopped).value).toMatchObject({ params: { update: { toolCallId: "call-3" } } });
+    } finally {
+      await managed.close();
+    }
+  });
+
+  it("answers a different command after the client granted the tool", async () => {
+    const transport = memoryTransport();
+    const { managed, reader, writer } = await handshake(transport, {
+      sessionCapabilities: { resume: {} },
+    });
+    const call = (id: string, command: string) => frame({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-3",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: id,
+          title: "pwsh",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { command },
+        },
+      },
+    });
+    const permission = (id: string, toolCallId: string) => frame({
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId: "native-3",
+        toolCall: { toolCallId },
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+    try {
+      transport.input.enqueue(call("call-1", "npm test"));
+      await readMessage(reader);
+
+      transport.input.enqueue(permission("permission-1", "call-1"));
+      expect(await readMessage(reader)).toMatchObject({
+        id: "permission-1",
+        params: {
+          options: [
+            { optionId: "allow-once", kind: "allow_once" },
+            { optionId: "paseo-allow-always", kind: "allow_always" },
+            {
+              optionId: "paseo-allow-tool",
+              name: "Always allow pwsh for this session",
+              kind: "allow_always",
+            },
+          ],
+        },
+      });
+      await writer.write(frame({
+        jsonrpc: "2.0",
+        id: "permission-1",
+        result: { outcome: { outcome: "selected", optionId: "paseo-allow-tool" } },
+      }));
+      expect(transport.writes.at(-1)).toMatchObject({
+        id: "permission-1",
+        result: { outcome: { outcome: "selected", optionId: "allow-once" } },
+      });
+
+      // A different command from the same tool is answered without another prompt.
+      transport.input.enqueue(call("call-2", "npm run build"));
+      await readMessage(reader);
+      const stopped = reader.read();
+      transport.input.enqueue(permission("permission-2", "call-2"));
+      await vi.waitFor(() => expect(transport.writes.at(-1)).toMatchObject({
+        id: "permission-2",
+        result: { outcome: { outcome: "selected", optionId: "allow-once" } },
+      }));
+      // The consumed request produced no client frame; the next update settles the read.
+      transport.input.enqueue(call("call-3", "npm run build"));
       expect((await stopped).value).toMatchObject({ params: { update: { toolCallId: "call-3" } } });
     } finally {
       await managed.close();
